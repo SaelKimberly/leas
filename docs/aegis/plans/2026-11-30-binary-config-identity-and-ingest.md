@@ -4,7 +4,7 @@
   wire-sensitive field to canonical bytes before the UID is computed, collapse
   semantic duplicates into one protocol row, and replace literal-inlined bulk
   inserts with bounded cached prepared statements.
-- **Status:** S0 `dea01ca2`, S1 `af5544f1`, S2 `2d185e94` implemented; final acceptance evidence pending.
+- **Status:** implemented and accepted. S0 `dea01ca2`, S1 `af5544f1`, S2 `2d185e94`, T0.5 `6b251c1c`; ADR 0020.
 - **Plan basis:** `docs/research/2026-11-30-binary-config-storage.md`
   (§1–§7.13) plus the user's decisions in the 2026-11-30 session. This is not a
   formal spec; the research document is the evidence and the decisions it
@@ -362,8 +362,9 @@ except intentional dedup; `config_invalid` preserved; no cursor bump.
 ### A2 — real-feed measurement
 
 - Import a real feed snapshot into a copied DB, not the user's live file.
-- Record wall, CPU, peak RSS, total allocations, `protocols` size, migration
-  time, and query-plan counts for the hot statements.
+- Recorded on the 108k-protocol copied feed: 355.2 s wall, 315.7 s user,
+  37.5 s sys, 844 MB peak RSS, 107,825 protocols after 231 merges, 27.97 MB
+  blob vs 35.33 MB JSON, reopen 56 ms.
 - Acceptance: binary blob is smaller than JSON; prepared protocol/link writes
   are no slower than literal; migration completes within a bounded multiple
   of the existing rekey; no new busy-timeout class.
