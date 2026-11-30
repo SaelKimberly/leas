@@ -99,7 +99,7 @@ async fn seed_link_with(
             insecure: None,
         },
         config: Deferred::from(Json(ProtocolConfig::Vless(VlessConfig {
-            uuid: "00000000-0000-0000-0000-000000000000".to_string(),
+            uuid: "00000000-0000-0000-0000-000000000000".to_string().into(),
             uuid_origin: None,
             security: SecurityConfig::default(),
             transport: TransportConfig::Tcp,
@@ -1947,7 +1947,7 @@ async fn a_stale_weight_version_is_recomputed_at_open() {
                 insecure: None,
             },
             config: Deferred::from(Json(ProtocolConfig::Vless(VlessConfig {
-                uuid: "00000000-0000-0000-0000-000000000000".to_string(),
+                uuid: "00000000-0000-0000-0000-000000000000".to_string().into(),
                 uuid_origin: None,
                 security: SecurityConfig::default(),
                 transport: TransportConfig::Tcp,

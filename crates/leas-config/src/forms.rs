@@ -1537,7 +1537,7 @@ fn tls_opts_stream(ps: &SettingsMap, ss: &SettingsMap) -> TlsOpts {
         alpn: opt_text(ss.get("alpn")),
         fp: opt_text(ss.get("fingerprint")),
         insecure: opt_bool(ss.get("allow_insecure")),
-        pin_sha256: opt_text(ps.get("pin_sha256")),
+        pin_sha256: opt_text(ps.get("pin_sha256")).map(|v| v.as_str().into()),
         ..Default::default()
     }
 }
@@ -1768,7 +1768,7 @@ fn vless_from_form(
     let (transport, path) = transport_and_path(ps, ss);
     let security = tls_security_from_stream(ps, ss);
     Ok(VlessConfig {
-        uuid,
+        uuid: uuid.into(),
         uuid_origin: None,
         security,
         transport,
@@ -1859,7 +1859,8 @@ fn vmess_from_form(
     // emits.
     security.enc = Some(TinyText::from("auto"));
     Ok(VmessConfig {
-        uuid,
+        uuid: uuid.into(),
+        uuid_origin: None,
         security,
         transport,
         alter_id: None,
@@ -1994,7 +1995,7 @@ fn tuic_from_form(
     check_keys("tuic", ss, &["sni", "alpn"])?;
     let uuid = req_string("tuic", "uuid", user_id)?;
     Ok(TuicConfig {
-        uuid,
+        uuid: uuid.into(),
         password: opt_string(ps.get("password")).unwrap_or_default(),
         congestion_control: opt_text(ps.get("congestion_control")),
         udp_relay_mode: opt_text(ps.get("udp_relay_mode")),
@@ -2056,13 +2057,13 @@ fn wireguard_from_form(
         ps.get("persistent_keepalive"),
     )?;
     Ok(WireguardConfig {
-        private_key,
+        private_key: private_key.into(),
         security: SecurityConfig::default(),
         // The interface CIDR has no form field (the form's `address` is the
         // server endpoint, which lands in EndpointEssentials) — default empty.
         address: TinyText::default(),
-        public_key,
-        preshared_key: opt_string(ps.get("preshared_key")),
+        public_key: public_key.into(),
+        preshared_key: opt_string(ps.get("preshared_key")).map(Into::into),
         reserved: opt_text(ps.get("reserved")),
         mtu: opt_text(ps.get("mtu")),
         persistent_keepalive,

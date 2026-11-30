@@ -164,7 +164,7 @@ fn vless_cfg(i: usize, wide: bool) -> ProtocolConfig {
         // The narrow shape a `protocols`/`protocol_config` split would leave
         // behind: identity and display scalars only.
         return ProtocolConfig::Vless(VlessConfig {
-            uuid: String::new(),
+            uuid: String::new().into(),
             uuid_origin: None,
             security: SecurityConfig::default(),
             transport: TransportConfig::Tcp,
@@ -177,7 +177,7 @@ fn vless_cfg(i: usize, wide: bool) -> ProtocolConfig {
         });
     }
     ProtocolConfig::Vless(VlessConfig {
-        uuid: format!("00000000-0000-4000-8000-{:012}", i % 1_000_000_000_000),
+        uuid: format!("00000000-0000-4000-8000-{:012}", i % 1_000_000_000_000).into(),
         uuid_origin: None,
         security: SecurityConfig::default(),
         transport: TransportConfig::Tcp,

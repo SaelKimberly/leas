@@ -39,6 +39,7 @@ use serde_json::{Value, json};
 use crate::urlx::{HostSpec, RawUrlX, SchemeX, TinyText};
 
 use super::ProtoIdentity;
+use super::canonical::UuidText;
 use super::common::{
     SecurityConfig, TlsConfig, TlsOpts, should_skip_endpoint_param, to_singbox_tls_or_default,
 };
@@ -65,7 +66,7 @@ use crate::proto_spec::common::{
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(rename_all = "snake_case")]
 pub struct TuicConfig {
-    pub uuid: String,
+    pub uuid: UuidText,
     pub password: String,
     pub congestion_control: Option<TinyText>,
     pub udp_relay_mode: Option<TinyText>,
@@ -98,7 +99,7 @@ impl TuicConfig {
             ParseError::InvalidUserInfo(format!("{userinfo}: expected uuid:password").into())
         })?;
 
-        uuid::Uuid::parse_str(uuid)
+        let parsed_uuid = uuid::Uuid::parse_str(uuid)
             .map_err(|_| ParseError::InvalidUserInfo(format!("invalid UUID: {uuid}").into()))?;
 
         let (parsed_host, parsed_port_spec) = utils::parse_hostport(hostport)?;
@@ -142,7 +143,7 @@ impl TuicConfig {
         let remarks = utils::decode_fragment(raw)?;
 
         let config = Self {
-            uuid: uuid.to_string(),
+            uuid: UuidText::from_uuid(parsed_uuid),
             password: password.to_string(),
             congestion_control,
             udp_relay_mode,
@@ -220,7 +221,7 @@ impl TuicConfig {
         let name = self.remarks.as_deref().unwrap_or("").to_string();
         let alpn_str = self.security.alpn();
         let token = if self.password.is_empty() {
-            self.uuid.clone()
+            self.uuid.to_string()
         } else {
             format!("{}:{}", self.uuid, self.password)
         };
@@ -258,7 +259,7 @@ impl TuicConfig {
                     _ => (c.token.clone(), String::new()),
                 };
                 let config = Self {
-                    uuid,
+                    uuid: UuidText::from(uuid),
                     password,
                     congestion_control: c.congestion_controller.clone().map(TinyText::from),
                     udp_relay_mode: c.udp_relay_mode.clone().map(TinyText::from),

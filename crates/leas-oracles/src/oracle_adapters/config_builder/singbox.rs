@@ -295,7 +295,7 @@ mod tests {
     fn test_endpoint_protocol_link() -> (Endpoint, Protocol, leas_db::models::ProfileStats) {
         let endpoint = super::super::tests::endpoint("example.com", 443);
         let tuic = ProtocolConfig::Tuic(leas_proto::proto_spec::TuicConfig {
-            uuid: "00000000-0000-0000-0000-000000000000".to_string(),
+            uuid: "00000000-0000-0000-0000-000000000000".to_string().into(),
             password: "pw".to_string(),
             congestion_control: None,
             udp_relay_mode: None,

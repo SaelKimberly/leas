@@ -42,6 +42,7 @@ use serde_json::{Value, json};
 use crate::urlx::{HostSpec, RawUrlX, SchemeX, TinyText};
 
 use super::ProtoIdentity;
+use super::canonical::{Mldsa65Verify, RealityPbk, ShortId};
 use super::common::{
     RealityOpts, SecurityConfig, TlsConfig, TlsOpts, TransportConfig, security_force_insecure,
     should_skip_endpoint_param, to_singbox_tls, to_singbox_transport, to_xray_stream_settings,
@@ -258,12 +259,12 @@ impl TrojanConfig {
                 tls: Some(TlsConfig::Reality(RealityOpts {
                     sni: utils::query_get(&query, "sni").map(TinyText::from),
                     fp: utils::query_get(&query, "fp").map(TinyText::from),
-                    pbk: utils::query_get(&query, "pbk").map(str::to_string),
-                    sid: utils::query_get(&query, "sid").map(TinyText::from),
+                    pbk: utils::query_get(&query, "pbk").map(RealityPbk::from),
+                    sid: utils::query_get(&query, "sid").map(ShortId::from),
                     spx: utils::query_get(&query, "spx").map(TinyText::from),
                     // `pqv` is the share-link spelling of Xray's
                     // `mldsa65Verify` (v2rayN BaseFmt.cs, v2rayNG FmtBase.kt).
-                    mldsa65_verify: utils::query_get(&query, "pqv").map(str::to_string),
+                    mldsa65_verify: utils::query_get(&query, "pqv").map(Mldsa65Verify::from),
                 })),
                 enc: None,
             },

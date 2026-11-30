@@ -69,6 +69,7 @@ use super::{
 };
 use crate::clash::{ClashProxy, ClashVmess};
 use crate::proto_spec::ProtoSpecError;
+use crate::proto_spec::canonical::UuidText;
 use crate::proto_spec::common::{
     clash_alpn_as_str, clash_tls_to_security, clash_to_endpoint, clash_transport_to_transport,
     host_kind_for, security_to_clash_tls, should_skip_endpoint_param, transport_to_clash,
@@ -86,7 +87,9 @@ use crate::proto_spec::common::{
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(rename_all = "snake_case")]
 pub struct VmessConfig {
-    pub uuid: String,
+    pub uuid: UuidText,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uuid_origin: Option<TinyText>,
     #[serde(default, skip_serializing_if = "SecurityConfig::is_empty")]
     pub security: SecurityConfig,
     pub transport: TransportConfig,
@@ -140,12 +143,27 @@ impl VmessConfig {
         };
 
         // "id" — UUID v4 string, required
-        let uuid = json
+        let raw_uuid = json
             .get("id")
             .ok_or_else(|| ParseError::MissingConf("id".into()))?
             .as_str()
-            .ok_or_else(|| ParseError::InvalidConf("id".into(), "not a string".into()))?
-            .to_owned();
+            .ok_or_else(|| ParseError::InvalidConf("id".into(), "not a string".into()))?;
+        let len = raw_uuid.len();
+        let (uuid, uuid_origin) = if (32..=36).contains(&len)
+            && let Ok(uuid) = uuid::Uuid::parse_str(raw_uuid)
+        {
+            (UuidText::from_uuid(uuid), None)
+        } else if (1..=31).contains(&len) {
+            (
+                UuidText::from_uuid(uuid::Uuid::new_v5(&uuid::Uuid::nil(), raw_uuid.as_bytes())),
+                Some(TinyText::from(raw_uuid)),
+            )
+        } else {
+            return Err(ParseError::InvalidConf(
+                "id".into(),
+                format!("{} is not a UUID or a 1-31 byte id", raw_uuid.len()).into(),
+            ));
+        };
 
         // "net" — transport network type (tcp, ws, kcp, grpc, http/h2, quic, httpupgrade, xhttp/splithttp)
         // Filters empty/null/"null" — absence means tcp
@@ -273,6 +291,7 @@ impl VmessConfig {
 
         let config = Self {
             uuid,
+            uuid_origin,
             security,
             transport,
             alter_id,
@@ -305,7 +324,15 @@ impl VmessConfig {
             "port".into(),
             serde_json::Value::String(endpoint.port.to_string()),
         );
-        map.insert("id".into(), serde_json::Value::String(self.uuid.clone()));
+        map.insert(
+            "id".into(),
+            serde_json::Value::String(
+                self.uuid_origin
+                    .as_deref()
+                    .unwrap_or(&self.uuid)
+                    .to_string(),
+            ),
+        );
 
         if let Some(TlsConfig::Tls(opts)) = &self.security.tls {
             map.insert("tls".into(), serde_json::Value::String("tls".into()));
@@ -415,7 +442,11 @@ impl VmessConfig {
             name,
             server,
             port: endpoint.port,
-            uuid: self.uuid.clone(),
+            uuid: self
+                .uuid_origin
+                .as_deref()
+                .unwrap_or(&self.uuid)
+                .to_string(),
             cipher: self
                 .security
                 .enc
@@ -477,7 +508,8 @@ impl VmessConfig {
                     _ => None,
                 };
                 let config = Self {
-                    uuid: c.uuid.clone(),
+                    uuid: UuidText::from(c.uuid.clone()),
+                    uuid_origin: None,
                     security,
                     transport,
                     alter_id: c.alter_id.map(|v| TinyText::from(v.to_string())),
@@ -737,6 +769,7 @@ mod tests {
         CoreTarget, HostKind, ParsedProto, ProtoSpec, ProtocolConfig, ProtocolKind,
     };
     use super::VmessConfig;
+    use crate::proto_spec::ProtocolEssentials;
     use crate::proto_spec::common::TransportConfig;
     use crate::urlx::{RawUrlX, SchemeX};
     use rstest::rstest;
@@ -877,6 +910,55 @@ mod tests {
             UUID,
             &[("host", "cdn.example.com"), ("path", "/ws")],
         ));
+    }
+
+    #[test]
+    fn short_id_v5_keeps_origin_for_export_and_identity_ignores_it() {
+        let url = vmess_url("example.com", 443, "short-id", &[]);
+        let parsed = parse(&url);
+        let endpoint = parsed.endpoints[0].clone();
+        let cfg = config(parsed);
+        assert_eq!(
+            cfg.uuid.as_uuid(),
+            Some(uuid::Uuid::new_v5(&uuid::Uuid::nil(), b"short-id"))
+        );
+        assert_eq!(cfg.uuid_origin.as_deref(), Some("short-id"));
+
+        let identity = |config: VmessConfig| {
+            ParsedProto {
+                endpoints: Vec::new(),
+                protocol: ProtocolEssentials {
+                    proto_kind: ProtocolKind::Vmess,
+                    config: ProtocolConfig::Vmess(config),
+                },
+            }
+            .uid()
+        };
+        let v5 = cfg.uuid.to_string();
+        let peer = parse(&vmess_url("example.com", 443, &v5, &[]));
+        assert_eq!(
+            identity(cfg.clone()),
+            identity(config(peer)),
+            "origin is not identity"
+        );
+
+        let out = cfg.reconstruct_proto(&endpoint).expect("reconstruct");
+        let payload = out.strip_prefix("vmess://").expect("scheme");
+        let decoded = base64::prelude::BASE64_URL_SAFE_NO_PAD
+            .decode(payload)
+            .expect("decode");
+        let json: serde_json::Value = serde_json::from_slice(&decoded).expect("json");
+        assert_eq!(json["id"], "short-id");
+    }
+
+    #[test]
+    fn id_outside_the_xray_set_is_rejected() {
+        let too_long = "a".repeat(37);
+        let url = vmess_url("example.com", 443, &too_long, &[]);
+        assert!(
+            VmessConfig::try_parse_proto(&RawUrlX::from(url.as_str())).is_err(),
+            "Xray rejects ids longer than 36 bytes"
+        );
     }
 
     #[test]

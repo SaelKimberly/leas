@@ -276,7 +276,7 @@ pub(super) async fn handle_conn(
         }
     };
 
-    handle_connect(&config, reader.into_inner(), peer, request).await
+    Box::pin(handle_connect(&config, reader.into_inner(), peer, request)).await
 }
 
 /// Report a pre-relay refusal when the inbound is traced.

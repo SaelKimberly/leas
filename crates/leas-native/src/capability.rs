@@ -703,6 +703,7 @@ mod tests {
     fn vmess_cfg() -> VmessConfig {
         VmessConfig {
             uuid: "00000000-0000-0000-0000-000000000000".into(),
+            uuid_origin: None,
             security: SecurityConfig::default(),
             transport: TransportConfig::Tcp,
             alter_id: None,
@@ -779,7 +780,7 @@ mod tests {
             tls: Some(TlsConfig::Reality(RealityOpts {
                 sni: Some(TinyText::from("example.com")),
                 fp: Some(TinyText::from(fp)),
-                pbk: Some("cHVibGljLWtleS0zMi1ieXRlcy1iYXNlNjR1cmw".to_owned()),
+                pbk: Some("cHVibGljLWtleS0zMi1ieXRlcy1iYXNlNjR1cmw".into()),
                 ..RealityOpts::default()
             })),
             enc: None,
@@ -833,7 +834,7 @@ mod tests {
         SecurityConfig {
             tls: Some(TlsConfig::Reality(RealityOpts {
                 sni: Some(TinyText::from("example.com")),
-                pbk: Some("cHVibGljLWtleS0zMi1ieXRlcy1iYXNlNjR1cmw".to_owned()),
+                pbk: Some("cHVibGljLWtleS0zMi1ieXRlcy1iYXNlNjR1cmw".into()),
                 ..RealityOpts::default()
             })),
             enc: None,
@@ -1405,10 +1406,10 @@ mod tests {
         let encode = |bytes: [u8; 32]| base64::engine::general_purpose::STANDARD.encode(bytes);
         let key = encode([7u8; 32]);
         let mut cfg = leas_proto::proto_spec::WireguardConfig {
-            private_key: key.clone(),
+            private_key: key.clone().into(),
             security: leas_proto::proto_spec::SecurityConfig::default(),
             address: "172.16.0.2/32".into(),
-            public_key: encode([9u8; 32]),
+            public_key: encode([9u8; 32]).into(),
             preshared_key: None,
             reserved: None,
             mtu: None,
@@ -1436,7 +1437,7 @@ mod tests {
         .expect("a bad key is refused");
         assert!(reason.contains("wireguard private key"), "{reason}");
 
-        cfg.private_key = key;
+        cfg.private_key = key.into();
         cfg.address = leas_proto::urlx::TinyText::from("");
         let reason = support_reason(
             ProtocolKind::WireGuard,
@@ -1576,7 +1577,7 @@ mod tests {
         assert!(vless_with(SecurityConfig {
             tls: Some(TlsConfig::Reality(RealityOpts {
                 sni: Some(TinyText::from("example.com")),
-                pbk: Some("cHVibGljLWtleS0zMi1ieXRlcy1iYXNlNjR1cmw".to_owned()),
+                pbk: Some("cHVibGljLWtleS0zMi1ieXRlcy1iYXNlNjR1cmw".into()),
                 ..RealityOpts::default()
             })),
             enc: None,
@@ -1596,7 +1597,7 @@ mod tests {
         cfg.up = Some(TinyText::from("100 mbps"));
         cfg.down = Some(TinyText::from("200 mbps"));
         cfg.hop_interval = Some(30);
-        cfg.pin_sha256 = Some(TinyText::from("YmFzZTY0LXBpbg"));
+        cfg.pin_sha256 = Some("YmFzZTY0LXBpbg".into());
         assert!(supported(
             ProtocolKind::Hysteria2,
             &ProtocolConfig::Hysteria2(cfg)

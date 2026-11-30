@@ -159,7 +159,7 @@ async fn handle_conn(
         return Ok(());
     }
     if first[0] == socks5::VERSION {
-        super::handle_conn(socks, conn, peer).await
+        Box::pin(super::handle_conn(socks, conn, peer)).await
     } else {
         Box::pin(http::handle_conn(http, conn, peer)).await
     }

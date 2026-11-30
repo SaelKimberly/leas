@@ -1448,7 +1448,7 @@ mod tests {
 
     fn vless_config() -> ProtocolConfig {
         ProtocolConfig::Vless(leas_proto::proto_spec::VlessConfig {
-            uuid: "00000000-0000-0000-0000-000000000000".to_string(),
+            uuid: "00000000-0000-0000-0000-000000000000".to_string().into(),
             uuid_origin: None,
             security: SecurityConfig::default(),
             transport: TransportConfig::Tcp,

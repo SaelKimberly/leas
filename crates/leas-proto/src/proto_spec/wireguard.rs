@@ -38,6 +38,7 @@ use serde_json::{Value, json};
 use crate::urlx::{HostSpec, RawUrlX, SchemeX, TinyText};
 
 use super::ProtoIdentity;
+use super::canonical::WireguardKey;
 use super::common::{
     SecurityConfig, TransportConfig, security_force_insecure, to_xray_stream_settings,
 };
@@ -62,12 +63,12 @@ use crate::proto_spec::common::{clash_to_endpoint, host_kind_for};
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(rename_all = "snake_case")]
 pub struct WireguardConfig {
-    pub private_key: String,
+    pub private_key: WireguardKey,
     #[serde(default, skip_serializing_if = "SecurityConfig::is_empty")]
     pub security: SecurityConfig,
     pub address: TinyText,
-    pub public_key: String,
-    pub preshared_key: Option<String>,
+    pub public_key: WireguardKey,
+    pub preshared_key: Option<WireguardKey>,
     pub reserved: Option<TinyText>,
     pub mtu: Option<TinyText>,
     /// Persistent keepalive interval in seconds (from Clash format)
@@ -160,11 +161,11 @@ impl WireguardConfig {
         let remarks = utils::decode_fragment(raw)?;
 
         let config = Self {
-            private_key,
+            private_key: private_key.into(),
             security: SecurityConfig::default(),
             address,
-            public_key,
-            preshared_key,
+            public_key: public_key.into(),
+            preshared_key: preshared_key.map(Into::into),
             reserved,
             mtu,
             persistent_keepalive,
@@ -248,8 +249,8 @@ impl WireguardConfig {
             name,
             server: endpoint.host.clone(),
             port: endpoint.port,
-            private_key: self.private_key.clone(),
-            public_key: self.public_key.clone(),
+            private_key: self.private_key.to_string(),
+            public_key: self.public_key.to_string(),
             ip: Some(
                 self.address
                     .split('/')
@@ -258,7 +259,10 @@ impl WireguardConfig {
                     .to_string(),
             ),
             ipv6: None,
-            pre_shared_key: self.preshared_key.clone(),
+            pre_shared_key: self
+                .preshared_key
+                .as_ref()
+                .map(std::string::ToString::to_string),
             reserved: self.reserved.as_ref().map(std::string::ToString::to_string),
             mtu: self.mtu.as_ref().and_then(|v| v.parse::<u32>().ok()),
             dns: self.dns.clone(),
@@ -281,11 +285,11 @@ impl WireguardConfig {
                 });
 
                 let config = Self {
-                    private_key: c.private_key.clone(),
+                    private_key: c.private_key.clone().into(),
                     security: SecurityConfig::default(),
                     address,
-                    public_key: c.public_key.clone(),
-                    preshared_key: c.pre_shared_key.clone(),
+                    public_key: c.public_key.clone().into(),
+                    preshared_key: c.pre_shared_key.clone().map(Into::into),
                     reserved: c.reserved.clone().map(TinyText::from),
                     mtu: c.mtu.map(|v| TinyText::from(v.to_string())),
                     persistent_keepalive: c.persistent_keepalive,
@@ -967,7 +971,7 @@ mod tests {
     #[test]
     fn xray_inject_without_private_key_is_rejected() {
         let mut cfg = config(parse(WG_URL));
-        cfg.private_key = String::new();
+        cfg.private_key = String::new().into();
         let mut conf = serde_json::json!({});
         let err = cfg
             .inject_to(

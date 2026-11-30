@@ -7,6 +7,7 @@ use smallvec::SmallVec;
 use crate::clash::ClashProxy;
 use crate::urlx::{HostSpec, RawUrlX, SchemeX};
 
+pub mod canonical;
 pub mod common;
 pub mod endpoint;
 pub(crate) mod identity;
@@ -32,6 +33,9 @@ pub mod ss_method_support;
 #[must_use]
 pub fn is_undialable_shape(config: &ProtocolConfig) -> bool {
     if transport_host_unrepresentable(config) {
+        return true;
+    }
+    if security_of(config).is_some_and(|s| s.invalid_canonical().is_some()) {
         return true;
     }
     match config {
@@ -75,6 +79,21 @@ pub fn is_undialable_shape(config: &ProtocolConfig) -> bool {
 /// A canonical `xtls-rprx-vision` prefix carrying repeated `-udp443` suffixes
 /// is NOT deprecated: that value descends from feed junk and is normalised at
 /// parse (`normalize_flow`), so it never reaches this predicate.
+const fn security_of(config: &ProtocolConfig) -> Option<&common::SecurityConfig> {
+    match config {
+        ProtocolConfig::Vless(c) => Some(&c.security),
+        ProtocolConfig::Vmess(c) => Some(&c.security),
+        ProtocolConfig::Trojan(c) => Some(&c.security),
+        ProtocolConfig::Tuic(c) => Some(&c.security),
+        ProtocolConfig::Hysteria2(c) => Some(&c.security),
+        ProtocolConfig::Hysteria1(c) => Some(&c.security),
+        ProtocolConfig::Naive(c) => Some(&c.security),
+        ProtocolConfig::AnyTls(c) => Some(&c.security),
+        ProtocolConfig::ShadowTls(c) => Some(&c.security),
+        _ => None,
+    }
+}
+
 #[must_use]
 pub fn is_deprecated_shape(config: &ProtocolConfig) -> bool {
     match config {

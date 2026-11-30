@@ -329,7 +329,7 @@ impl Socks5Inbound {
                         }
                     }
                     None => {
-                        if let Err(error) = handle.await {
+                        if let Err(error) = Box::pin(handle).await {
                             tracing::debug!(%peer, %error, "socks5 inbound: connection closed");
                         }
                     }
@@ -445,7 +445,7 @@ pub(super) async fn handle_conn(
         };
 
     match request.cmd {
-        socks5::Command::Connect => handle_connect(&config, conn, peer, request).await,
+        socks5::Command::Connect => Box::pin(handle_connect(&config, conn, peer, request)).await,
         // UDP ASSOCIATE only when the gate is on.
         socks5::Command::UdpAssociate if config.udp => run_udp_associate(config, conn, peer).await,
         // BIND is never supported; UDP ASSOCIATE with the gate off.

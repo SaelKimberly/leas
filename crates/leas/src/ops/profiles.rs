@@ -1396,7 +1396,7 @@ pub(crate) mod leas_db_helper {
                 insecure: None,
             },
             config: Deferred::from(Json(ProtocolConfig::Vless(VlessConfig {
-                uuid: format!("00000000-0000-0000-0000-{id:012}"),
+                uuid: format!("00000000-0000-0000-0000-{id:012}").into(),
                 uuid_origin: None,
                 security: SecurityConfig::default(),
                 transport: TransportConfig::Tcp,

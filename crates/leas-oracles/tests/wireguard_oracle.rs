@@ -152,10 +152,10 @@ const TUNNEL_TARGET: &str = "10.66.0.1";
 
 fn client_params(server_port: u16) -> NativeConnectParams {
     let cfg = WireguardConfig {
-        private_key: b64(&CLIENT_PRIVATE),
+        private_key: b64(&CLIENT_PRIVATE).into(),
         security: Default::default(),
         address: CLIENT_ADDRESS.into(),
-        public_key: b64(&public_key(&SERVER_PRIVATE)),
+        public_key: b64(&public_key(&SERVER_PRIVATE)).into(),
         preshared_key: None,
         reserved: None,
         mtu: Some("1420".into()),

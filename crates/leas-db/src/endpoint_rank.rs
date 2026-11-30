@@ -2241,7 +2241,7 @@ mod tests {
                 config: toasty::Deferred::from(toasty::Json(
                     leas_proto::proto_spec::ProtocolConfig::Vless(
                         leas_proto::proto_spec::VlessConfig {
-                            uuid: "00000000-0000-0000-0000-000000000000".to_string(),
+                            uuid: "00000000-0000-0000-0000-000000000000".to_string().into(),
                             uuid_origin: None,
                             security: leas_proto::proto_spec::common::SecurityConfig::default(),
                             transport: leas_proto::proto_spec::common::TransportConfig::Tcp,

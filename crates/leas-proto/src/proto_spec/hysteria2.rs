@@ -98,7 +98,7 @@ pub struct Hysteria2Config {
     pub up: Option<TinyText>,
     pub down: Option<TinyText>,
     pub hop_interval: Option<u32>,
-    pub pin_sha256: Option<TinyText>,
+    pub pin_sha256: Option<super::canonical::SpkiPin>,
     pub remarks: Option<TinyText>,
 }
 
@@ -271,8 +271,8 @@ impl Hysteria2Config {
         // up/down: bandwidth limits (canonical impl doesn't parse these from URL)
         let up = utils::query_get(&query, "up").map(TinyText::from);
         // pin_sha256: certificate SHA-256 pin (keys: pinSHA256, pin_sha256)
-        let pin_sha256 =
-            utils::query_get_multi(&query, &["pinSHA256", "pin_sha256"]).map(TinyText::from);
+        let pin_sha256 = utils::query_get_multi(&query, &["pinSHA256", "pin_sha256"])
+            .map(super::canonical::SpkiPin::from);
         let security = SecurityConfig {
             tls: Some(TlsConfig::Tls(TlsOpts {
                 pin_sha256: pin_sha256.clone(),

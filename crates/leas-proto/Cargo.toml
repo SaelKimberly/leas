@@ -81,4 +81,5 @@ harness = false
 
 [dev-dependencies]
 criterion = { workspace = true }
+rmp-serde.workspace = true
 rstest.workspace = true

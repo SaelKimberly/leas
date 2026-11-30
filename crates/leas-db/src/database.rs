@@ -488,7 +488,9 @@ impl Database {
         // `2026-11-26-undialable-shape-boundary-second-pass` U1): a value no
         // VLESS implementation dials stops re-earning an untestable marker on
         // every probe and earns `config_invalid` instead.
-        const MARKER_VERSION: i64 = 4;
+        // 5: canonical `pbk`/`sid`/`pin_sha256`/`mldsa65Verify` values are now
+        // part of `is_undialable_shape`; rows stamped 4 need the scan again.
+        const MARKER_VERSION: i64 = 5;
         self.purge_shapes_once(
             MARKER,
             MARKER_VERSION,
@@ -4002,7 +4004,7 @@ mod tests {
 
     fn vless_config() -> ProtocolConfig {
         ProtocolConfig::Vless(VlessConfig {
-            uuid: "00000000-0000-0000-0000-000000000000".to_string(),
+            uuid: "00000000-0000-0000-0000-000000000000".to_string().into(),
             uuid_origin: None,
             security: SecurityConfig::default(),
             transport: TransportConfig::Tcp,
@@ -4417,6 +4419,13 @@ mod tests {
                     10001,
                     serde_json::json!({"schema": "Vless", "uuid": "6202b230-417c-4d8e-b624-0f71afa9c75d", "transport": {"type": "tcp"}, "security": {"type": "tls", "sni": "example.com"}, "flow": "xtls-rprx-origin"}),
                 ),
+                // A malformed canonical REALITY key: marker 5 must re-scan
+                // rows stamped 4 and give it the invalid-shape verdict.
+                (
+                    11,
+                    11001,
+                    serde_json::json!({"schema": "Vless", "uuid": "6202b230-417c-4d8e-b624-0f71afa9c75d", "transport": {"type": "tcp"}, "security": {"type": "reality", "sni": "example.com", "pbk": "!!not-base64!!", "sid": "ab"}}),
+                ),
             ] {
                 // The endpoint only: this fixture owns the protocol row (it
                 // carries the shape under test), so `seed_endpoint` would
@@ -4507,6 +4516,8 @@ mod tests {
             (9, None),
             // D2: a retired variant.
             (10, Some("config_invalid")),
+            // Marker 5: a malformed canonical REALITY key.
+            (11, Some("config_invalid")),
         ] {
             let rows = toasty::sql::query(
                 "SELECT endpoint_id, purge_reason FROM profile_stats ORDER BY endpoint_id",
@@ -4569,7 +4580,7 @@ mod tests {
         let db = Database::open(&path).await.expect("second reopen");
         let mut conn = db.connection().await.expect("connection");
         for (key, want) in [
-            ("invalid_shapes_purged", "4"),
+            ("invalid_shapes_purged", "5"),
             ("deprecated_flows_purged", "1"),
             ("vless_flow_normalized", "1"),
         ] {
@@ -6279,7 +6290,7 @@ mod tests {
         // `created_at` (the typed writer's on_create stamp) must not.
         let mut changed = vless_config();
         if let ProtocolConfig::Vless(cfg) = &mut changed {
-            cfg.uuid = "11111111-1111-4111-8111-111111111111".to_string();
+            cfg.uuid = "11111111-1111-4111-8111-111111111111".to_string().into();
         }
         let mut refreshed = bulk_row.clone();
         refreshed.config = Deferred::from(Json(changed));

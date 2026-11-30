@@ -654,6 +654,25 @@ impl From<crate::app_config::ParsingSettings> for ValidationSettings {
 /// legacy `validate_required_fields` — T11).
 fn validate_required_fields(parsed: &ParsedProto) -> Result<(), String> {
     let missing = |field: &str| Err(format!("missing field: {field}"));
+    let invalid = |field: &str| Err(format!("invalid field: {field}"));
+
+    let security = match &parsed.protocol.config {
+        ProtocolConfig::Vless(c) => Some(&c.security),
+        ProtocolConfig::Vmess(c) => Some(&c.security),
+        ProtocolConfig::Trojan(c) => Some(&c.security),
+        ProtocolConfig::Tuic(c) => Some(&c.security),
+        ProtocolConfig::Hysteria2(c) => Some(&c.security),
+        ProtocolConfig::Hysteria1(c) => Some(&c.security),
+        ProtocolConfig::Naive(c) => Some(&c.security),
+        ProtocolConfig::AnyTls(c) => Some(&c.security),
+        ProtocolConfig::ShadowTls(c) => Some(&c.security),
+        _ => None,
+    };
+    if let Some(field) =
+        security.and_then(leas_proto::proto_spec::SecurityConfig::invalid_canonical)
+    {
+        return invalid(field);
+    }
 
     let endpoint_ok = || {
         parsed
@@ -674,11 +693,17 @@ fn validate_required_fields(parsed: &ParsedProto) -> Result<(), String> {
             if !endpoint_ok() {
                 return missing("address");
             }
+            if !c.uuid.is_valid() {
+                return invalid("uuid");
+            }
             cred(&c.uuid)
         }
         ProtocolConfig::Vmess(c) => {
             if !endpoint_ok() {
                 return missing("address");
+            }
+            if !c.uuid.is_valid() {
+                return invalid("uuid");
             }
             cred(&c.uuid)
         }
@@ -703,6 +728,9 @@ fn validate_required_fields(parsed: &ParsedProto) -> Result<(), String> {
         ProtocolConfig::Tuic(c) => {
             if !endpoint_ok() {
                 return missing("address");
+            }
+            if !c.uuid.is_empty() && !c.uuid.is_valid() {
+                return invalid("uuid");
             }
             // Legacy has_credential counted uuid OR password (tuic URLs carry
             // `uuid:password`; password-only must not be stricter).
@@ -754,10 +782,18 @@ fn validate_required_fields(parsed: &ParsedProto) -> Result<(), String> {
         }
         ProtocolConfig::Wireguard(c) => {
             if c.public_key.is_empty() {
-                missing("public_key in protocol_settings")
-            } else {
-                Ok(())
+                return missing("public_key in protocol_settings");
             }
+            if !c.private_key.is_valid() {
+                return invalid("private_key");
+            }
+            if !c.public_key.is_valid() {
+                return invalid("public_key");
+            }
+            if c.preshared_key.as_ref().is_some_and(|key| !key.is_valid()) {
+                return invalid("preshared_key");
+            }
+            Ok(())
         }
         ProtocolConfig::Tor(_)
         | ProtocolConfig::Ssh(_)
@@ -1486,6 +1522,22 @@ mod tests {
         // A complete trojan URL validates ok.
         let p = parse_share_url("trojan://pass@example.com:443", &permissive_settings()).unwrap();
         assert!(p.validation.is_ok(), "complete trojan must validate ok");
+    }
+
+    #[test]
+    fn invalid_canonical_security_field_fails_validation() {
+        let p = parse_share_url(
+            "vless://36106e0f-4d9a-470b-a3fd-535f3b7a1e92@example.com:443?security=reality&pbk=!!not-base64!!&sid=zz",
+            &permissive_settings(),
+        )
+        .expect("parser keeps invalid legacy values");
+        assert!(
+            p.validation
+                .as_ref()
+                .is_err_and(|e| e.contains("invalid field")),
+            "ingest must reject an invalid canonical pbk: {:?}",
+            p.validation
+        );
     }
 
     #[test]

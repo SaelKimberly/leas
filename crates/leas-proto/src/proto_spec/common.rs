@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::urlx::{HostSpec, TinyText};
 
+use super::canonical::{Mldsa65Verify, RealityPbk, ShortId, SpkiPin};
 use super::identity::{IdentityWriter, tag};
 
 /// Clash TLS fields as returned by `security_to_clash_tls`.
@@ -361,6 +362,32 @@ pub struct SecurityConfig {
 }
 
 impl SecurityConfig {
+    /// First malformed canonical field, if any. Ingest refuses it; a stored
+    /// legacy row keeps it and `is_undialable_shape` marks `config_invalid`.
+    #[must_use]
+    pub fn invalid_canonical(&self) -> Option<&'static str> {
+        match &self.tls {
+            Some(TlsConfig::Tls(opts)) => {
+                if opts.pin_sha256.as_ref().is_some_and(|v| !v.is_valid()) {
+                    Some("pin_sha256")
+                } else {
+                    None
+                }
+            }
+            Some(TlsConfig::Reality(opts)) => {
+                if opts.pbk.as_ref().is_some_and(|v| !v.is_valid()) {
+                    Some("pbk")
+                } else if opts.sid.as_ref().is_some_and(|v| !v.is_valid()) {
+                    Some("sid")
+                } else if opts.mldsa65_verify.as_ref().is_some_and(|v| !v.is_valid()) {
+                    Some("mldsa65_verify")
+                } else {
+                    None
+                }
+            }
+            None => None,
+        }
+    }
     #[must_use]
     pub const fn type_str(&self) -> Option<&'static str> {
         match self.tls {
@@ -421,7 +448,7 @@ impl SecurityConfig {
     }
 
     #[must_use]
-    pub const fn pbk(&self) -> Option<&str> {
+    pub fn pbk(&self) -> Option<&str> {
         if let Some(TlsConfig::Reality(RealityOpts {
             pbk: Some(ref pbk), ..
         })) = self.tls
@@ -459,7 +486,7 @@ impl SecurityConfig {
     /// REALITY's ML-DSA-65 verification key (base64, Xray
     /// `mldsa65Verify` / share-link `pqv`).
     #[must_use]
-    pub const fn mldsa65_verify(&self) -> Option<&str> {
+    pub fn mldsa65_verify(&self) -> Option<&str> {
         if let Some(TlsConfig::Reality(RealityOpts {
             mldsa65_verify: Some(ref key),
             ..
@@ -520,7 +547,7 @@ pub struct TlsOpts {
     pub ech: Option<TinyText>,
     pub vcn: Option<bool>,
     pub pcs: Option<TinyText>,
-    pub pin_sha256: Option<TinyText>,
+    pub pin_sha256: Option<SpkiPin>,
 }
 
 /// TLS curve IDs (Go `tls.CurveID` / utls hybrid groups) — the wire values
@@ -576,8 +603,8 @@ pub fn parse_curve_names(names: &str) -> Vec<u16> {
 pub struct RealityOpts {
     pub sni: Option<TinyText>,
     pub fp: Option<TinyText>,
-    pub pbk: Option<String>,
-    pub sid: Option<TinyText>,
+    pub pbk: Option<RealityPbk>,
+    pub sid: Option<ShortId>,
     pub spx: Option<TinyText>,
     /// REALITY's ML-DSA-65 verification key, base64 of the 1952-byte public
     /// key (Xray `realitySettings.mldsa65Verify`, share-link key `pqv`).
@@ -587,7 +614,7 @@ pub struct RealityOpts {
     /// block, and Xray's own config nests it there. `pqv` stays a serde alias
     /// so a JSON export from those clients round-trips.
     #[serde(default, skip_serializing_if = "Option::is_none", alias = "pqv")]
-    pub mldsa65_verify: Option<String>,
+    pub mldsa65_verify: Option<Mldsa65Verify>,
 }
 
 /// Convert Clash TLS fields to a `SecurityConfig`.
@@ -606,8 +633,8 @@ pub(crate) fn clash_tls_to_security(
         return SecurityConfig {
             tls: Some(TlsConfig::Reality(RealityOpts {
                 sni: servername.map(TinyText::from),
-                pbk: r.public_key.clone(),
-                sid: r.short_id.clone().map(TinyText::from),
+                pbk: r.public_key.clone().map(RealityPbk::from),
+                sid: r.short_id.clone().map(ShortId::from),
                 fp: fingerprint.map(TinyText::from),
                 ..RealityOpts::default()
             })),
@@ -691,7 +718,7 @@ pub(crate) fn security_to_clash_tls(security: &SecurityConfig) -> SecurityClashT
 pub(crate) fn security_to_clash_reality(security: &SecurityConfig) -> Option<ClashRealityOpts> {
     match &security.tls {
         Some(TlsConfig::Reality(opts)) => Some(ClashRealityOpts {
-            public_key: opts.pbk.clone(),
+            public_key: opts.pbk.as_ref().map(std::string::ToString::to_string),
             short_id: opts.sid.as_ref().map(std::string::ToString::to_string),
             support_x25519mlkem768: None,
         }),
@@ -1702,7 +1729,7 @@ mod tests {
     fn canonicalize_transport_paths_covers_the_top_level_mirror() {
         let raw = "%2Ftr%20x";
         let mut config = ProtocolConfig::Vless(VlessConfig {
-            uuid: "b831381d-6324-4d53-ad4f-8cda48b30811".to_string(),
+            uuid: "b831381d-6324-4d53-ad4f-8cda48b30811".to_string().into(),
             uuid_origin: None,
             security: SecurityConfig::default(),
             transport: TransportConfig::Ws(WebSocketConfig {
@@ -1742,7 +1769,7 @@ mod tests {
     fn canonicalize_transport_paths_leaves_a_non_uri_transport_mirror_alone() {
         let vless = |transport: TransportConfig, mirror: &str| {
             ProtocolConfig::Vless(VlessConfig {
-                uuid: "b831381d-6324-4d53-ad4f-8cda48b30811".to_string(),
+                uuid: "b831381d-6324-4d53-ad4f-8cda48b30811".to_string().into(),
                 uuid_origin: None,
                 security: SecurityConfig::default(),
                 transport,

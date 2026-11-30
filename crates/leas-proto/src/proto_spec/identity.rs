@@ -258,6 +258,16 @@ impl IdentityWriter {
         }
     }
 
+    /// Non-credential bytes, written whenever present and non-empty.
+    #[allow(dead_code, reason = "activated by the v5 identity pass in T1.3")]
+    pub fn nonempty_bytes(&mut self, field: u8, value: Option<&[u8]>) {
+        if let Some(v) = value
+            && !v.is_empty()
+        {
+            frame(&mut self.sig, field, v);
+        }
+    }
+
     /// Unsigned scalar, written only when present and different from default.
     pub fn opt_u64(&mut self, field: u8, value: Option<u64>, default: u64) {
         if let Some(v) = value
@@ -320,6 +330,17 @@ impl IdentityWriter {
         frame(&mut self.sig, field, value);
     }
 
+    /// Credential bytes, used for exact wire credentials (UUID, keys).
+    #[allow(dead_code, reason = "activated by the v5 identity pass in T1.3")]
+    pub fn cred_bytes(&mut self, key: &str, value: &[u8]) {
+        if value.is_empty() {
+            return;
+        }
+        self.has_cred = true;
+        frame(&mut self.cred, 0x01, key.as_bytes());
+        frame(&mut self.cred, 0x02, value);
+    }
+
     /// Credential scalar. Empty values are dropped: a config whose credentials
     /// are all empty gets `cred_hash == 0` and `uid == sig`.
     pub fn cred(&mut self, key: &str, value: &str) {
@@ -355,6 +376,13 @@ mod tests {
         w.kind("test");
         f(&mut w);
         w.finish().sig
+    }
+
+    fn cred_hash_of(f: impl FnOnce(&mut IdentityWriter)) -> u64 {
+        let mut w = IdentityWriter::new();
+        w.kind("test");
+        f(&mut w);
+        w.finish().cred_hash
     }
 
     #[test]
@@ -397,6 +425,20 @@ mod tests {
         let a = sig_of(|w| w.cred("uuid", "one"));
         let b = sig_of(|w| w.cred("uuid", "two"));
         assert_eq!(a, b, "sig ignores credentials");
+    }
+
+    #[test]
+    fn byte_helpers_frame_the_exact_bytes() {
+        let sig_a = sig_of(|w| w.nonempty_bytes(0x60, Some(&[1, 2, 3])));
+        let sig_b = sig_of(|w| w.nonempty_bytes(0x60, Some(&[1, 2, 4])));
+        assert_ne!(sig_a, sig_b);
+        let sig_none = sig_of(|w| w.nonempty_bytes(0x60, None));
+        assert_ne!(sig_a, sig_none);
+        let cred_a = cred_hash_of(|w| w.cred_bytes("key", &[1, 2, 3]));
+        let cred_b = cred_hash_of(|w| w.cred_bytes("key", &[1, 2, 4]));
+        assert_ne!(cred_a, 0);
+        assert_ne!(cred_a, cred_b);
+        assert_eq!(cred_hash_of(|w| w.cred_bytes("key", &[])), 0);
     }
 
     #[test]

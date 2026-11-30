@@ -423,10 +423,10 @@ mod tests {
 
     fn config() -> WireguardConfig {
         WireguardConfig {
-            private_key: String::new(),
+            private_key: String::new().into(),
             security: leas_proto::proto_spec::SecurityConfig::default(),
             address: "172.16.0.2/32".into(),
-            public_key: String::new(),
+            public_key: String::new().into(),
             preshared_key: None,
             reserved: None,
             mtu: None,

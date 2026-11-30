@@ -479,7 +479,7 @@ mod tests {
         };
         let vless = |mux: Option<VlessMux>| {
             ProtocolConfig::Vless(VlessConfig {
-                uuid: "11111111-2222-3333-4444-555555555555".to_string(),
+                uuid: "11111111-2222-3333-4444-555555555555".to_string().into(),
                 uuid_origin: None,
                 security: SecurityConfig::default(),
                 transport: TransportConfig::Tcp,
@@ -742,7 +742,7 @@ mod tests {
             })
         };
         let vless_mux_invalid = ProtocolConfig::Vless(VlessConfig {
-            uuid: "11111111-2222-3333-4444-555555555555".to_string(),
+            uuid: "11111111-2222-3333-4444-555555555555".to_string().into(),
             uuid_origin: None,
             security: SecurityConfig::default(),
             transport: TransportConfig::Tcp,
@@ -841,7 +841,7 @@ mod tests {
 
         let vless = |mux: Option<VlessMux>| {
             ProtocolConfig::Vless(VlessConfig {
-                uuid: "11111111-2222-3333-4444-555555555555".to_string(),
+                uuid: "11111111-2222-3333-4444-555555555555".to_string().into(),
                 uuid_origin: None,
                 security: SecurityConfig::default(),
                 transport: TransportConfig::Tcp,

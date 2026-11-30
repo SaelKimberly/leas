@@ -231,7 +231,7 @@ mod tests {
 
     pub(super) fn vless_config() -> ProtocolConfig {
         ProtocolConfig::Vless(VlessConfig {
-            uuid: "00000000-0000-0000-0000-000000000000".to_string(),
+            uuid: "00000000-0000-0000-0000-000000000000".to_string().into(),
             uuid_origin: None,
             security: SecurityConfig::default(),
             transport: TransportConfig::Tcp,
@@ -377,7 +377,7 @@ mod tests {
     /// kills the core at startup; the old builder rejected it too).
     pub(super) fn vless_reality_without_key_config() -> ProtocolConfig {
         ProtocolConfig::Vless(VlessConfig {
-            uuid: "00000000-0000-0000-0000-000000000000".to_string(),
+            uuid: "00000000-0000-0000-0000-000000000000".to_string().into(),
             uuid_origin: None,
             security: SecurityConfig {
                 tls: Some(leas_proto::proto_spec::common::TlsConfig::Reality(
@@ -413,11 +413,11 @@ mod tests {
 
     pub(super) fn wg_config() -> ProtocolConfig {
         ProtocolConfig::Wireguard(leas_proto::proto_spec::WireguardConfig {
-            private_key: "abc123def456".to_string(),
+            private_key: "abc123def456".to_string().into(),
             security: SecurityConfig::default(),
             address: "10.0.0.1/24".into(),
-            public_key: "pubkey789".to_string(),
-            preshared_key: Some("psk_value".to_string()),
+            public_key: "pubkey789".to_string().into(),
+            preshared_key: Some("psk_value".to_string().into()),
             reserved: Some("1,2,3".into()),
             mtu: Some("1380".into()),
             persistent_keepalive: Some(25),
@@ -511,7 +511,7 @@ mod tests {
     fn build_singbox_tuic_via_dispatch() {
         let endpoint = endpoint("example.com", 443);
         let tuic = ProtocolConfig::Tuic(leas_proto::proto_spec::TuicConfig {
-            uuid: "00000000-0000-0000-0000-000000000000".to_string(),
+            uuid: "00000000-0000-0000-0000-000000000000".to_string().into(),
             password: "pw".to_string(),
             congestion_control: None,
             udp_relay_mode: None,

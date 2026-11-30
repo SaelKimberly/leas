@@ -143,7 +143,7 @@ async fn probe_through_real_xray_vless_server() {
 
     let params = NativeConnectParams::new(
         ProtocolConfig::Vless(VlessConfig {
-            uuid: UUID.to_string(),
+            uuid: UUID.to_string().into(),
             uuid_origin: None,
             security: SecurityConfig::default(),
             transport: TransportConfig::Tcp,

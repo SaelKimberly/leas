@@ -1616,7 +1616,7 @@ mod tests {
                 insecure: None,
             },
             config: Deferred::from(Json(ProtocolConfig::Vless(VlessConfig {
-                uuid: "00000000-0000-0000-0000-000000000000".to_owned(),
+                uuid: "00000000-0000-0000-0000-000000000000".to_owned().into(),
                 uuid_origin: None,
                 security: SecurityConfig::default(),
                 transport: TransportConfig::Tcp,

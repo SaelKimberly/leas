@@ -62,6 +62,7 @@ use super::{
 };
 use crate::clash::{ClashProxy, ClashVless};
 use crate::proto_spec::ProtoSpecError;
+use crate::proto_spec::canonical::UuidText;
 use crate::proto_spec::common::{
     clash_alpn_as_str, clash_tls_to_security, clash_to_endpoint, clash_transport_to_transport,
     host_kind_for, security_to_clash_reality, security_to_clash_tls, transport_to_clash,
@@ -79,7 +80,7 @@ use crate::proto_spec::common::{
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(rename_all = "snake_case")]
 pub struct VlessConfig {
-    pub uuid: String,
+    pub uuid: UuidText,
     pub uuid_origin: Option<TinyText>,
     #[serde(default, skip_serializing_if = "SecurityConfig::is_empty")]
     pub security: SecurityConfig,
@@ -352,12 +353,16 @@ impl VlessConfig {
         let parsed_port = parsed_port_spec
             .first()
             .ok_or_else(|| ParseError::InvalidPort("empty port spec".into()))?;
-        let (uuid, uuid_origin) = if uuid::Uuid::parse_str(username).is_ok() {
-            (username.to_string(), None)
-        } else {
-            let generated = uuid::Uuid::new_v5(&uuid::Uuid::nil(), username.as_bytes()).to_string();
-            (generated, Some(TinyText::from(username)))
-        };
+        let (uuid, uuid_origin) = uuid::Uuid::parse_str(username).map_or_else(
+            |_| {
+                let generated = uuid::Uuid::new_v5(&uuid::Uuid::nil(), username.as_bytes());
+                (
+                    UuidText::from_uuid(generated),
+                    Some(TinyText::from(username)),
+                )
+            },
+            |uuid| (UuidText::from_uuid(uuid), None),
+        );
 
         // Endpoint essentials: host/port live here, never in the config payload.
         let mut endpoint = EndpointEssentials::new(parsed_host.to_str().into_owned(), parsed_port);
@@ -427,12 +432,15 @@ impl VlessConfig {
                 tls: Some(TlsConfig::Reality(RealityOpts {
                     sni: utils::query_get(&query, "sni").map(TinyText::from),
                     fp: utils::query_get(&query, "fp").map(TinyText::from),
-                    pbk: utils::query_get(&query, "pbk").map(str::to_string),
-                    sid: utils::query_get(&query, "sid").map(TinyText::from),
+                    pbk: utils::query_get(&query, "pbk")
+                        .map(crate::proto_spec::canonical::RealityPbk::from),
+                    sid: utils::query_get(&query, "sid")
+                        .map(crate::proto_spec::canonical::ShortId::from),
                     spx: utils::query_get(&query, "spx").map(TinyText::from),
                     // `pqv` is the share-link spelling of Xray's
                     // `mldsa65Verify` (v2rayN BaseFmt.cs, v2rayNG FmtBase.kt).
-                    mldsa65_verify: utils::query_get(&query, "pqv").map(str::to_string),
+                    mldsa65_verify: utils::query_get(&query, "pqv")
+                        .map(crate::proto_spec::canonical::Mldsa65Verify::from),
                 })),
                 enc: None,
             },
@@ -785,7 +793,7 @@ impl VlessConfig {
             name,
             server,
             port: endpoint.port,
-            uuid: self.uuid.clone(),
+            uuid: self.uuid.to_string(),
             udp: None,
             tfo: None,
             network,
@@ -845,7 +853,7 @@ impl VlessConfig {
                     _ => None,
                 };
                 let config = Self {
-                    uuid: c.uuid.clone(),
+                    uuid: UuidText::from(c.uuid.clone()),
                     uuid_origin: None,
                     security,
                     transport,
