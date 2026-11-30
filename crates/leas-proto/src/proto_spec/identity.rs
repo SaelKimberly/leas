@@ -44,6 +44,11 @@ use smallvec::SmallVec;
 /// Identity format version, written first into both streams. A bump is a
 /// deliberate, global re-key.
 ///
+/// **5** — every wire-sensitive field is canonical bytes, not its spelling:
+/// REALITY `pbk`/`sid`, SPKI pins, ML-DSA keys, `WireGuard` keys and UUIDs.
+/// Every stored uid changes; the marker-guarded pass canonicalizes, encodes
+/// the config blob and re-keys in one transaction.
+///
 /// **4** — the core choice (`CoreType`) left the identity: the client is
 /// native-only, so which external core used to dial a profile is no longer
 /// part of what the profile IS. Every stored uid changes; the marker-guarded
@@ -56,7 +61,7 @@ use smallvec::SmallVec;
 /// accepted pre-alpha cost, `AGENTS.md` decision 4/11).
 ///
 /// **2** — the SIP003 plugin field became a typed, lossless `PluginSpec`.
-pub const IDENTITY_VERSION: u8 = 4;
+pub const IDENTITY_VERSION: u8 = 5;
 
 /// Domain separator for the credential stream: credential bytes are hashed
 /// with a different prefix than sig bytes, so a byte slice moved between the
@@ -259,7 +264,6 @@ impl IdentityWriter {
     }
 
     /// Non-credential bytes, written whenever present and non-empty.
-    #[allow(dead_code, reason = "activated by the v5 identity pass in T1.3")]
     pub fn nonempty_bytes(&mut self, field: u8, value: Option<&[u8]>) {
         if let Some(v) = value
             && !v.is_empty()
@@ -331,7 +335,6 @@ impl IdentityWriter {
     }
 
     /// Credential bytes, used for exact wire credentials (UUID, keys).
-    #[allow(dead_code, reason = "activated by the v5 identity pass in T1.3")]
     pub fn cred_bytes(&mut self, key: &str, value: &[u8]) {
         if value.is_empty() {
             return;

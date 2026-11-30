@@ -22,7 +22,7 @@ use leas_proto::proto_spec::{
     EndpointEssentials, HostKind, ParsedProto, ProtoSpec, ProtocolConfig,
 };
 use rapidhash::HashMapExt as _;
-use toasty::{Deferred, Json};
+use toasty::Deferred;
 
 use crate::ops::{
     compact, connect, events, ping, profiles, scheduler, settings, speed_test, subscriptions,
@@ -629,7 +629,7 @@ pub fn protocol_from_parsed(parsed: &ParsedProto) -> Protocol {
         proto_kind: essentials.proto_kind,
         transport,
         security,
-        config: Deferred::from(Json(essentials.config)),
+        config: Deferred::from(leas_db::codec::Bin(essentials.config)),
         created_at: leas_db::models::now_epoch(),
         links: Deferred::default(),
     }
@@ -1540,7 +1540,7 @@ mod tests {
         let raw = ProtocolConfig::try_parse_proto(&RawUrlX::from(url)).expect("parse vless url");
 
         let row = protocol_from_parsed(&raw);
-        let stored = serde_json::to_value(&row.config).expect("serialize stored config");
+        let stored = serde_json::to_value(&row.config.get().0).expect("serialize stored config");
         assert_eq!(
             stored["transport"]["max_early_data"], 2560,
             "the owner must hoist `ed` into the typed field: {stored}"

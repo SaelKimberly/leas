@@ -255,7 +255,16 @@ fn decode_row(row: &turso::Row, _scope: ExportScope) -> Result<ExportRow> {
         .map_err(|e| DatabaseError::Generic(format!("export protocol kind: {e:?}")))?;
     let transport_type = text(row, 5)?;
     let security_type = text(row, 6)?;
-    let protocol: ProtocolConfig = serde_json::from_str(&text(row, 7)?)
+    let stored = match value(row, 7)? {
+        Value::Text(text) => toasty_core::stmt::Value::String(text),
+        Value::Blob(bytes) => toasty_core::stmt::Value::Bytes(bytes),
+        other => {
+            return Err(DatabaseError::Generic(format!(
+                "export expected config text/blob, got {other:?}"
+            )));
+        }
+    };
+    let protocol: ProtocolConfig = crate::codec::decode_value(&stored)
         .map_err(|e| DatabaseError::Generic(format!("export protocol config: {e}")))?;
     let protocol_id = ProtocolId::new(integer(row, 8)?);
     let endpoint_id = EndpointId::new(integer(row, 9)?);
@@ -473,7 +482,7 @@ mod tests {
         ProtocolConfig, ProtocolKind, SecurityConfig, SsConfig, VlessConfig,
     };
     use tempfile::tempdir;
-    use toasty::{Deferred, Json};
+    use toasty::Deferred;
 
     fn endpoint(id: i64, host: &str, host_type: HostType) -> Endpoint {
         Endpoint {
@@ -505,7 +514,7 @@ mod tests {
                 fp: None,
                 insecure: None,
             },
-            config: Deferred::from(Json(ProtocolConfig::Vless(VlessConfig {
+            config: Deferred::from(crate::codec::Bin(ProtocolConfig::Vless(VlessConfig {
                 uuid: "00000000-0000-0000-0000-000000000001".into(),
                 uuid_origin: None,
                 security: SecurityConfig::default(),
@@ -706,7 +715,7 @@ mod tests {
                 fp: None,
                 insecure: None,
             },
-            config: Deferred::from(Json(config)),
+            config: Deferred::from(crate::codec::Bin(config)),
             created_at: 0,
             links: Deferred::default(),
         };

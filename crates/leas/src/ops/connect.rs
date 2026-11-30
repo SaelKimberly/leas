@@ -291,7 +291,7 @@ mod tests {
     use leas_proto::proto_spec::{
         PlaceholderConfig, ProtocolConfig, ProtocolKind, SecurityType, TransportType,
     };
-    use toasty::{Deferred, Json};
+    use toasty::Deferred;
 
     use crate::ops::profiles::test_support::fake_row;
 
@@ -319,10 +319,12 @@ mod tests {
                 fp: None,
                 insecure: None,
             },
-            config: Deferred::from(Json(ProtocolConfig::Redirect(PlaceholderConfig::new(
-                "redirect".to_string(),
-                serde_json::to_vec(&settings).unwrap(),
-            )))),
+            config: Deferred::from(leas_db::codec::Bin(ProtocolConfig::Redirect(
+                PlaceholderConfig::new(
+                    "redirect".to_string(),
+                    serde_json::to_vec(&settings).unwrap(),
+                ),
+            ))),
             created_at: 0,
             links: Deferred::default(),
         }

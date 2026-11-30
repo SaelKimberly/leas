@@ -547,12 +547,13 @@ impl Database {
             let (
                 Some(toasty_core::stmt::Value::I64(endpoint)),
                 Some(toasty_core::stmt::Value::I64(protocol)),
-                Some(toasty_core::stmt::Value::String(config)),
+                Some(config),
             ) = (fields.first(), fields.get(1), fields.get(2))
             else {
                 continue;
             };
-            let Ok(parsed) = serde_json::from_str::<leas_proto::proto_spec::ProtocolConfig>(config)
+            let Ok(parsed) =
+                crate::codec::decode_value::<leas_proto::proto_spec::ProtocolConfig>(config)
             else {
                 continue;
             };
@@ -1505,7 +1506,7 @@ impl Database {
                         .proto_kind(protocol.proto_kind)
                         .transport(protocol.transport.clone())
                         .security(protocol.security.clone())
-                        .config(protocol.config.get().0.clone())
+                        .config(crate::codec::Bin(protocol.config.get().0.clone()))
                         .on_create(|create| create.created_at(now_epoch()))
                         .exec(&mut conn)
                         .await?;
@@ -3058,12 +3059,12 @@ pub async fn upsert_protocols_bulk(tx: &mut impl Executor, ps: &[Protocol]) -> R
             if i > 0 {
                 sql.push(',');
             }
-            let config = serde_json::to_string(&p.config.get().0).map_err(|e| {
-                DatabaseError::Generic(format!("upsert_protocols_bulk: config json: {e}"))
+            let config = crate::codec::encode(&p.config.get().0).map_err(|e| {
+                DatabaseError::Generic(format!("upsert_protocols_bulk: config codec: {e}"))
             })?;
             let _ = write!(
                 sql,
-                "({}, {}, {}, {}, {}, {}, {}, {}, {}, {created})",
+                "({}, {}, {}, {}, {}, {}, {}, {}, x'{}', {created})",
                 p.id.get(),
                 p.sig,
                 sql_lit(p.proto_kind.as_db_label()),
@@ -3080,7 +3081,7 @@ pub async fn upsert_protocols_bulk(tx: &mut impl Executor, ps: &[Protocol]) -> R
                 p.security
                     .insecure
                     .map_or_else(|| "NULL".to_owned(), |b| i64::from(b).to_string()),
-                sql_lit(&config),
+                hex::encode(config),
             );
         }
         // The typed upsert's conflict action: every field this writer owns
@@ -3206,7 +3207,7 @@ mod tests {
     use crate::models_toasty::HostType;
     use crate::models_toasty::{Latency, Security, TrafficStats, Transport};
     use leas_proto::proto_spec::common::TransportConfig;
-    use toasty::{Deferred, Json};
+    use toasty::Deferred;
 
     /// The generic `app_meta` store: point read, upsert, absent key.
     #[tokio::test]
@@ -4101,7 +4102,7 @@ mod tests {
             proto_kind: ProtocolKind::Vless,
             transport: tcp_transport(),
             security: no_security(),
-            config: Deferred::from(Json(vless_config())),
+            config: Deferred::from(crate::codec::Bin(vless_config())),
         })
         .exec(conn)
         .await
@@ -4190,7 +4191,7 @@ mod tests {
                     proto_kind: ProtocolKind::Vless,
                     transport: tcp_transport(),
                     security: no_security(),
-                    config: Deferred::from(Json(
+                    config: Deferred::from(crate::codec::Bin(
                         serde_json::from_value(serde_json::json!({
                             "schema": "Vless",
                             "uuid": "6202b230-417c-4d8e-b624-0f71afa9c75d",
@@ -4452,7 +4453,9 @@ mod tests {
                     },
                     transport: tcp_transport(),
                     security: no_security(),
-                    config: Deferred::from(Json(serde_json::from_value(config).expect("config"))),
+                    config: Deferred::from(crate::codec::Bin(
+                        serde_json::from_value(config).expect("config")
+                    )),
                 })
                 .exec(&mut conn)
                 .await
@@ -4559,19 +4562,18 @@ mod tests {
             let toasty_core::stmt::Value::Record(f) = row else {
                 return None;
             };
-            match f.first() {
-                Some(toasty_core::stmt::Value::String(s)) => Some(s.clone()),
-                _ => None,
-            }
+            f.first().and_then(|v| {
+                crate::codec::decode_value::<leas_proto::proto_spec::ProtocolConfig>(v).ok()
+            })
         });
         let config = config.expect("the repaired row still exists");
-        assert!(
-            config.contains("\"xtls-rprx-vision-udp443\""),
-            "the doubled suffix must be collapsed: {config}"
-        );
-        assert!(
-            !config.contains("udp443-udp443"),
-            "the stored value must not keep the repetition: {config}"
+        let leas_proto::proto_spec::ProtocolConfig::Vless(vless) = config else {
+            panic!("expected a VLESS config");
+        };
+        assert_eq!(
+            vless.flow.as_deref(),
+            Some("xtls-rprx-vision-udp443"),
+            "the doubled suffix must be collapsed once"
         );
 
         drop(conn);
@@ -4865,7 +4867,7 @@ mod tests {
                 proto_kind: ProtocolKind::Vless,
                 transport: tcp_transport(),
                 security: no_security(),
-                config: Deferred::from(Json(vless_config())),
+                config: Deferred::from(crate::codec::Bin(vless_config())),
             })
             .exec(&mut conn)
             .await
@@ -5345,7 +5347,7 @@ mod tests {
             proto_kind: ProtocolKind::Vless,
             transport: tcp_transport(),
             security: no_security(),
-            config: Deferred::from(Json(vless_config())),
+            config: Deferred::from(crate::codec::Bin(vless_config())),
             created_at: ts(0),
             links: Deferred::default(),
         }
@@ -5712,7 +5714,7 @@ mod tests {
             proto_kind: ProtocolKind::Vless,
             transport: tcp_transport(),
             security: no_security(),
-            config: Deferred::from(Json(vless_config())),
+            config: Deferred::from(crate::codec::Bin(vless_config())),
         })
         .exec(&mut conn)
         .await
@@ -6222,7 +6224,7 @@ mod tests {
             proto_kind: ProtocolKind::Vless,
             transport: tcp_transport(),
             security: no_security(),
-            config: Deferred::from(Json(vless_config())),
+            config: Deferred::from(crate::codec::Bin(vless_config())),
             links: Deferred::default(),
         };
         // The typed upsert this writer replaced, kept as the reference.
@@ -6231,7 +6233,7 @@ mod tests {
             .proto_kind(ProtocolKind::Vless)
             .transport(tcp_transport())
             .security(no_security())
-            .config(vless_config())
+            .config(crate::codec::Bin(vless_config()))
             .on_create(|create| create.created_at(now_epoch()))
             .exec(&mut conn)
             .await
@@ -6264,7 +6266,7 @@ mod tests {
             },
             // The default fixture's SecurityConfig is empty: no disagreement
             // leaks in from the JSON.
-            config: Deferred::from(Json(vless_config())),
+            config: Deferred::from(crate::codec::Bin(vless_config())),
             links: Deferred::default(),
         };
         Protocol::upsert_by_id(ProtocolId::new(4))
@@ -6272,7 +6274,7 @@ mod tests {
             .proto_kind(ProtocolKind::Vless)
             .transport(tcp_transport())
             .security(divergent.security.clone())
-            .config(vless_config())
+            .config(crate::codec::Bin(vless_config()))
             .on_create(|create| create.created_at(now_epoch()))
             .exec(&mut conn)
             .await
@@ -6293,7 +6295,7 @@ mod tests {
             cfg.uuid = "11111111-1111-4111-8111-111111111111".to_string().into();
         }
         let mut refreshed = bulk_row.clone();
-        refreshed.config = Deferred::from(Json(changed));
+        refreshed.config = Deferred::from(crate::codec::Bin(changed));
         upsert_protocols_bulk(&mut conn, std::slice::from_ref(&refreshed))
             .await
             .expect("re-upsert");
@@ -6356,7 +6358,7 @@ mod tests {
                     proto_kind: kind,
                     transport: Transport { r#type: transport },
                     security: no_security(),
-                    config: Deferred::from(Json(vless_config())),
+                    config: Deferred::from(crate::codec::Bin(vless_config())),
                     links: Deferred::default(),
                 };
                 Protocol::upsert_by_id(ProtocolId::new(id + 1))
@@ -6364,7 +6366,7 @@ mod tests {
                     .proto_kind(kind)
                     .transport(Transport { r#type: transport })
                     .security(no_security())
-                    .config(vless_config())
+                    .config(crate::codec::Bin(vless_config()))
                     .on_create(|create| create.created_at(0))
                     .exec(&mut conn)
                     .await

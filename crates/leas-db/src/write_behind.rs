@@ -1597,7 +1597,7 @@ mod tests {
     use leas_proto::proto_spec::{
         ProtocolConfig, ProtocolKind, SecurityConfig, SecurityType, TransportType, VlessConfig,
     };
-    use toasty::{Deferred, Json};
+    use toasty::Deferred;
 
     /// A protocol row with its JSON columns LOADED — `upsert_protocols_bulk`
     /// rejects a deferred one.
@@ -1615,7 +1615,7 @@ mod tests {
                 fp: None,
                 insecure: None,
             },
-            config: Deferred::from(Json(ProtocolConfig::Vless(VlessConfig {
+            config: Deferred::from(crate::codec::Bin(ProtocolConfig::Vless(VlessConfig {
                 uuid: "00000000-0000-0000-0000-000000000000".to_owned().into(),
                 uuid_origin: None,
                 security: SecurityConfig::default(),

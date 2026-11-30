@@ -17,7 +17,7 @@ use leas_proto::proto_spec::common::TransportConfig;
 use leas_proto::proto_spec::{
     ProtocolConfig, ProtocolKind, SecurityConfig, SecurityType, TransportType, VlessConfig,
 };
-use toasty::{Deferred, Json};
+use toasty::Deferred;
 
 /// Helper: create in-memory database.
 /// A one-shot page request: the view predicates plus a group filter, all rows.
@@ -161,7 +161,7 @@ async fn seed_link(
         proto_kind: ProtocolKind::Vless,
         transport: tcp_transport(),
         security: no_security(),
-        config: Deferred::from(Json(vless_config())),
+        config: Deferred::from(leas_db::codec::Bin(vless_config())),
     })
     .exec(conn)
     .await
@@ -198,7 +198,7 @@ async fn seed_purged_link(
         proto_kind: ProtocolKind::Vless,
         transport: tcp_transport(),
         security: no_security(),
-        config: Deferred::from(Json(vless_config())),
+        config: Deferred::from(leas_db::codec::Bin(vless_config())),
     })
     .exec(conn)
     .await
@@ -1065,7 +1065,7 @@ async fn seed_link_latency(
         proto_kind: ProtocolKind::Vless,
         transport: tcp_transport(),
         security: no_security(),
-        config: Deferred::from(Json(vless_config())),
+        config: Deferred::from(leas_db::codec::Bin(vless_config())),
     })
     .exec(conn)
     .await
@@ -1443,7 +1443,7 @@ async fn bulk_upserts_are_idempotent_and_preserve_owned_fields() {
         proto_kind: ProtocolKind::Vless,
         transport: tcp_transport(),
         security: no_security(),
-        config: Deferred::from(Json(vless_config())),
+        config: Deferred::from(leas_db::codec::Bin(vless_config())),
         created_at: ts(0),
         links: Deferred::default(),
     };
@@ -1596,7 +1596,7 @@ async fn subscription_upsert_flow_assembles_group_rows() {
         proto_kind: ProtocolKind::Vless,
         transport: tcp_transport(),
         security: no_security(),
-        config: Deferred::from(Json(vless_config())),
+        config: Deferred::from(leas_db::codec::Bin(vless_config())),
         created_at: ts(0),
         links: Deferred::default(),
     })

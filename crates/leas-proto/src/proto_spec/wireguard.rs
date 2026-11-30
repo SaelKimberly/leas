@@ -418,7 +418,10 @@ impl ProtoIdentity for WireguardConfig {
         // Endpoint (host/port) intentionally absent from the identity — it
         // lives on the ParsedProto boundary, never in the config payload (T5).
         w.str(ID_ADDRESS, self.address.as_str());
-        w.str(ID_PUBLIC_KEY, &self.public_key);
+        match self.public_key.as_bytes() {
+            Some(bytes) => w.nonempty_bytes(ID_PUBLIC_KEY, Some(bytes)),
+            None => w.nonempty_str(ID_PUBLIC_KEY, Some(self.public_key.as_str())),
+        }
         if let Some(reserved) = &self.reserved
             && let Some(bytes) = parse_reserved_bytes(reserved.as_str())
         {
@@ -434,8 +437,17 @@ impl ProtoIdentity for WireguardConfig {
             ID_PERSISTENT_KEEPALIVE,
             self.persistent_keepalive.map(u64::from),
         );
-        w.cred("private_key", &self.private_key);
-        w.cred("preshared_key", self.preshared_key.as_deref().unwrap_or(""));
+        match self.private_key.as_bytes() {
+            Some(bytes) => w.cred_bytes("private_key", bytes),
+            None => w.cred("private_key", self.private_key.as_str()),
+        }
+        match self.preshared_key.as_ref().and_then(WireguardKey::as_bytes) {
+            Some(bytes) => w.cred_bytes("preshared_key", bytes),
+            None => w.cred(
+                "preshared_key",
+                self.preshared_key.as_ref().map_or("", |key| key.as_str()),
+            ),
+        }
     }
 }
 

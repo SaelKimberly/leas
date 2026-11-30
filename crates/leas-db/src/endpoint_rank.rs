@@ -2238,7 +2238,7 @@ mod tests {
                     fp: None,
                     insecure: None,
                 },
-                config: toasty::Deferred::from(toasty::Json(
+                config: toasty::Deferred::from(crate::codec::Bin(
                     leas_proto::proto_spec::ProtocolConfig::Vless(
                         leas_proto::proto_spec::VlessConfig {
                             uuid: "00000000-0000-0000-0000-000000000000".to_string().into(),

@@ -49,7 +49,7 @@ use leas_proto::proto_spec::common::TransportConfig;
 use leas_proto::proto_spec::{
     ProtocolConfig, ProtocolKind, SecurityConfig, SecurityType, TransportType, VlessConfig,
 };
-use toasty::{Deferred, Json};
+use toasty::Deferred;
 
 /// Rows per multi-row statement: what `IMPORT_STATEMENT_ROWS` /
 /// `LINK_STATEMENT_ROWS` use.
@@ -234,7 +234,7 @@ async fn import_burst(db: &Database, from: usize, to: usize, with_links: bool, w
                     fp: None,
                     insecure: Some(false),
                 },
-                config: Deferred::from(Json(vless_cfg(i, wide))),
+                config: Deferred::from(leas_db::codec::Bin(vless_cfg(i, wide))),
             })
             .exec(&mut tx)
             .await
@@ -1114,7 +1114,7 @@ async fn protocol_column_encoding() {
             fp: None,
             insecure: Some(false),
         },
-        config: Deferred::from(Json(vless_cfg(7, true))),
+        config: Deferred::from(leas_db::codec::Bin(vless_cfg(7, true))),
     })
     .exec(&mut conn)
     .await
@@ -1241,7 +1241,7 @@ async fn arm_protocol_shape(chunked: bool) {
                         fp: None,
                         insecure: Some(false),
                     },
-                    config: Deferred::from(Json(vless_cfg(i, true))),
+                    config: Deferred::from(leas_db::codec::Bin(vless_cfg(i, true))),
                     links: Deferred::default(),
                 })
                 .collect();
@@ -1262,7 +1262,7 @@ async fn arm_protocol_shape(chunked: bool) {
                         fp: None,
                         insecure: Some(false),
                     })
-                    .config(vless_cfg(i, true))
+                    .config(leas_db::codec::Bin(vless_cfg(i, true)))
                     .on_create(|create| create.created_at(1))
                     .exec(&mut tx)
                     .await

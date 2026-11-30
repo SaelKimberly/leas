@@ -143,9 +143,6 @@ pub async fn migrate(db: &toasty::Db, conn: &mut toasty::Connection) -> Result<(
             // (weeks on a large feed). The stamp is written in the same
             // transaction as the seed, so the pair is all-or-nothing.
             seed_stability_once(conn).await?;
-            // Identity re-key (IDENTITY_VERSION 4): marker-guarded DATA step,
-            // never a cursor bump.
-            rekey::rekey_once(conn).await?;
             // One-time VLESS encryption normalisation (spec D15 = A).
             rekey::normalize_encryption_once(conn).await?;
             // One-time VLESS `flow` normalisation (`xtls-rprx-vision` with
@@ -153,6 +150,9 @@ pub async fn migrate(db: &toasty::Db, conn: &mut toasty::Connection) -> Result<(
             // `Database::open`'s purge steps, so a doubled suffix is repaired
             // rather than retired by the deprecation scan.
             rekey::normalize_flow_once(conn).await?;
+            // Identity v5: canonicalize + encode + re-key in ONE pass, after
+            // both normalizers so their rewrites cannot invalidate the uid.
+            rekey::rekey_once(conn).await?;
             Ok(())
         }
         0 => {
@@ -210,9 +210,9 @@ pub async fn migrate(db: &toasty::Db, conn: &mut toasty::Connection) -> Result<(
                     // DDL a current/fresh file gets — the step path used to
                     // skip it, which left new indexes to the step alone.
                     ensure_raw_ddl(conn).await?;
-                    rekey::rekey_once(conn).await?;
                     rekey::normalize_encryption_once(conn).await?;
                     rekey::normalize_flow_once(conn).await?;
+                    rekey::rekey_once(conn).await?;
                     return Ok(());
                 }
             }

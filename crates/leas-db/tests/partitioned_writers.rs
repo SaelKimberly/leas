@@ -98,7 +98,7 @@ async fn seed_feed(db: &Database, n: usize) {
             proto_kind: ProtocolKind::Vless,
             transport: tcp_transport(),
             security: no_security(),
-            config: Deferred::from(toasty::Json(vless_config())),
+            config: Deferred::from(leas_db::codec::Bin(vless_config())),
         })
         .exec(&mut conn)
         .await

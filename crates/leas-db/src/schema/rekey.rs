@@ -10,9 +10,8 @@
 //! atomically renamed; only provably duplicate identities (same recomputed
 //! uid) merge, using the same link-collision evidence law as `merge.rs`.
 
-use toasty::Json;
-use toasty::stmt::Value;
 use toasty_core::driver::operation::TransactionMode;
+use toasty_core::stmt::Value;
 
 use crate::Result;
 use crate::error::DatabaseError;
@@ -77,7 +76,9 @@ async fn normalize_encryption_in(tx: &mut impl toasty::Executor) -> Result<()> {
         vless.encryption = normalized;
         crate::models_toasty::Protocol::filter_by_id(ProtocolId::new(id))
             .update()
-            .config(Json(leas_proto::proto_spec::ProtocolConfig::Vless(vless)))
+            .config(crate::codec::Bin(
+                leas_proto::proto_spec::ProtocolConfig::Vless(vless),
+            ))
             .exec(&mut *tx)
             .await?;
     }
@@ -144,7 +145,9 @@ async fn normalize_flow_in(tx: &mut impl toasty::Executor) -> Result<()> {
         vless.flow = normalized;
         crate::models_toasty::Protocol::filter_by_id(ProtocolId::new(id))
             .update()
-            .config(Json(leas_proto::proto_spec::ProtocolConfig::Vless(vless)))
+            .config(crate::codec::Bin(
+                leas_proto::proto_spec::ProtocolConfig::Vless(vless),
+            ))
             .exec(&mut *tx)
             .await?;
     }
@@ -205,22 +208,24 @@ pub(crate) async fn marker_value(conn: &mut impl toasty::Executor, key: &str) ->
 }
 
 async fn rebuild_identities(tx: &mut impl toasty::Executor) -> Result<()> {
-    // (old id, new id, new sig)
-    let mut rekeyed: Vec<(i64, i64, i64)> = Vec::new();
+    // (old id, new id, new sig, canonical encoded config)
+    let mut rekeyed: Vec<(i64, i64, i64, Vec<u8>)> = Vec::new();
     for (old, kind, config) in read_protocols(tx).await? {
         let parsed = leas_proto::proto_spec::ParsedProto {
             endpoints: Vec::new(),
             protocol: leas_proto::proto_spec::ProtocolEssentials {
                 proto_kind: kind,
-                config,
+                config: config.clone(),
             },
         };
-        rekeyed.push((old, parsed.uid(), parsed.sig()));
+        let encoded = crate::codec::encode(&config)
+            .map_err(|e| DatabaseError::Generic(format!("rekey: config codec: {e}")))?;
+        rekeyed.push((old, parsed.uid(), parsed.sig(), encoded));
     }
 
     // Collision groups: identical recomputed identity, different old rows.
     let mut groups: std::collections::BTreeMap<i64, Vec<i64>> = std::collections::BTreeMap::new();
-    for &(old, new, _) in &rekeyed {
+    for &(old, new, ..) in &rekeyed {
         groups.entry(new).or_default().push(old);
     }
     let mut losers: Vec<(i64, i64)> = Vec::new(); // (loser old, survivor old)
@@ -237,7 +242,7 @@ async fn rebuild_identities(tx: &mut impl toasty::Executor) -> Result<()> {
     }
 
     let losers_set: std::collections::BTreeSet<i64> = losers.iter().map(|(l, _)| *l).collect();
-    rekeyed.retain(|(old, _, _)| !losers_set.contains(old));
+    rekeyed.retain(|(old, ..)| !losers_set.contains(old));
 
     rebuild_protocols(tx, &rekeyed).await?;
     rebuild_profile_stats(tx, &rekeyed).await?;
@@ -252,7 +257,7 @@ async fn rebuild_identities(tx: &mut impl toasty::Executor) -> Result<()> {
         .exec(&mut *tx)
         .await?;
     }
-    for &(old, new, _) in &rekeyed {
+    for &(old, new, ..) in &rekeyed {
         toasty::sql::statement(format!(
             "UPDATE endpoints SET manual_protocol_override = {new} \
              WHERE manual_protocol_override = {old}"
@@ -305,7 +310,7 @@ async fn read_protocols(
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         let (Some(id), Some(kind), Some(config)) =
-            (i64_at(&row, 0), text_at(&row, 1), text_at(&row, 2))
+            (i64_at(&row, 0), text_at(&row, 1), value_at(&row, 2))
         else {
             return Err(DatabaseError::Generic(
                 "rekey: a protocols row has a NULL id/kind/config".into(),
@@ -314,7 +319,7 @@ async fn read_protocols(
         let kind = serde_json::from_value(serde_json::Value::String(kind.clone()))
             .or_else(|_| serde_json::from_str(&kind))
             .map_err(|e| DatabaseError::Generic(format!("rekey: bad proto_kind: {e}")))?;
-        let config: leas_proto::proto_spec::ProtocolConfig = serde_json::from_str(&config)
+        let config: leas_proto::proto_spec::ProtocolConfig = crate::codec::decode_value(config)
             .map_err(|e| DatabaseError::Generic(format!("rekey: bad protocol config: {e}")))?;
         out.push((id, kind, config));
     }
@@ -422,7 +427,7 @@ async fn overwrite_measured_fields(
 /// Rebuild `protocols` into a fresh table with the recomputed ids/sigs.
 async fn rebuild_protocols(
     tx: &mut impl toasty::Executor,
-    rekeyed: &[(i64, i64, i64)],
+    rekeyed: &[(i64, i64, i64, Vec<u8>)],
 ) -> Result<()> {
     let ddl = table_ddl(tx, "protocols", "protocols_identity_new").await?;
     let indexes = index_ddl(tx, "protocols").await?;
@@ -436,7 +441,7 @@ async fn rebuild_protocols(
         .map(|c| format!("\"{c}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    for &(old, new, sig) in rekeyed {
+    for (old, new, sig, config) in rekeyed {
         // Insert with the FINAL id/sig in the SELECT: a permutation (new id =
         // another row's old id) would collide if the old id were copied first.
         let select = columns
@@ -451,6 +456,12 @@ async fn rebuild_protocols(
         toasty::sql::statement(format!(
             "INSERT INTO protocols_identity_new ({column_list}) \
              SELECT {select} FROM protocols WHERE id = {old}"
+        ))
+        .exec(&mut *tx)
+        .await?;
+        toasty::sql::statement(format!(
+            "UPDATE protocols_identity_new SET config = x'{}' WHERE id = {new}",
+            hex::encode(config)
         ))
         .exec(&mut *tx)
         .await?;
@@ -470,7 +481,7 @@ async fn rebuild_protocols(
 /// Rebuild `profile_stats` into a fresh table with the recomputed protocol ids.
 async fn rebuild_profile_stats(
     tx: &mut impl toasty::Executor,
-    rekeyed: &[(i64, i64, i64)],
+    rekeyed: &[(i64, i64, i64, Vec<u8>)],
 ) -> Result<()> {
     let ddl = table_ddl(tx, "profile_stats", "profile_stats_identity_new").await?;
     let indexes = index_ddl(tx, "profile_stats").await?;
@@ -484,7 +495,7 @@ async fn rebuild_profile_stats(
         .map(|c| format!("\"{c}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    for &(old, new, _) in rekeyed {
+    for (old, new, ..) in rekeyed {
         let select = columns
             .iter()
             .map(|c| {
@@ -539,6 +550,13 @@ async fn index_ddl(tx: &mut impl toasty::Executor, table: &str) -> Result<Vec<St
     Ok(rows.iter().filter_map(|r| text_at(r, 0)).collect())
 }
 
+fn value_at(row: &Value, idx: usize) -> Option<&Value> {
+    match row {
+        Value::Record(record) => record.fields.get(idx),
+        _ => None,
+    }
+}
+
 fn text_at(row: &Value, idx: usize) -> Option<String> {
     match row {
         Value::Record(record) => match record.fields.get(idx) {
@@ -578,7 +596,7 @@ mod tests {
         ParsedProto, PlaceholderConfig, ProtocolConfig, ProtocolEssentials, ProtocolKind,
         SecurityType, TransportType,
     };
-    use toasty::{Deferred, Json};
+    use toasty::Deferred;
 
     fn new_id(config: ProtocolConfig) -> (i64, i64) {
         let parsed = ParsedProto {
@@ -605,10 +623,9 @@ mod tests {
                 fp: None,
                 insecure: None,
             },
-            config: Deferred::from(Json(ProtocolConfig::Redirect(PlaceholderConfig::new(
-                "redirect".to_string(),
-                body.to_vec(),
-            )))),
+            config: Deferred::from(crate::codec::Bin(ProtocolConfig::Redirect(
+                PlaceholderConfig::new("redirect".to_string(), body.to_vec()),
+            ))),
             created_at: 0,
             links: Deferred::default(),
         }
@@ -638,6 +655,66 @@ mod tests {
             protocol: Deferred::default(),
             endpoint: Deferred::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn legacy_json_config_is_canonicalized_and_reencoded_by_the_v5_pass() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("legacy-json.db");
+        let legacy = serde_json::json!({
+            "schema": "Vless",
+            "uuid": "B831381D-6324-4D53-AD4F-8CDA48B30811",
+            "transport": {"type": "tcp"},
+            "security": {
+                "type": "reality",
+                "sni": "example.com",
+                "pbk": "cHVibGljLWtleS0zMi1ieXRlcy1iYXNlNjR1cmw",
+                "sid": "AB00"
+            }
+        });
+        let legacy = serde_json::to_string(&legacy).expect("json");
+
+        {
+            let db = Database::open(&path).await.expect("open");
+            let mut conn = db.connection().await.expect("connection");
+            toasty::sql::statement(format!(
+                "INSERT INTO protocols (id, sig, proto_kind, transport_type, security_type, config, created_at) \
+                 VALUES (42, 42, {}, {}, 'reality', {}, 0)",
+                crate::database::sql_lit(ProtocolKind::Vless.as_db_label()),
+                crate::database::sql_lit(TransportType::Tcp.as_db_label()),
+                crate::database::sql_lit(&legacy)
+            ))
+            .exec(&mut conn)
+            .await
+            .expect("legacy row");
+            toasty::sql::query("UPDATE app_meta SET value = '4' WHERE key = 'identity_version'")
+                .exec(&mut conn)
+                .await
+                .expect("stamp v4");
+        }
+
+        let db = Database::open(&path).await.expect("migrating open");
+        let mut conn = db.connection().await.expect("connection");
+        let rows = toasty::sql::query("SELECT typeof(config), config FROM protocols")
+            .exec(&mut conn)
+            .await
+            .expect("read migrated row");
+        assert_eq!(rows.len(), 1, "the legacy row survives");
+        let row = &rows[0];
+        assert_eq!(text_at(row, 0).as_deref(), Some("blob"));
+        let config =
+            crate::codec::decode_value::<ProtocolConfig>(value_at(row, 1).expect("config"))
+                .expect("binary config decodes");
+        let ProtocolConfig::Vless(vless) = config else {
+            panic!("expected vless");
+        };
+        assert_eq!(
+            vless.security.pbk(),
+            Some("cHVibGljLWtleS0zMi1ieXRlcy1iYXNlNjR1cmw")
+        );
+        assert_eq!(vless.security.sid(), Some("ab"), "sid canonicalized");
+        let marker = marker_value(&mut conn, MARKER).await.expect("marker");
+        assert_eq!(marker, i64::from(IDENTITY_VERSION));
     }
 
     #[tokio::test]
@@ -785,7 +862,7 @@ mod tests {
                 fp: None,
                 insecure: None,
             },
-            config: Deferred::from(Json(config)),
+            config: Deferred::from(crate::codec::Bin(config)),
             created_at: 0,
             links: Deferred::default(),
         }
@@ -865,7 +942,8 @@ mod tests {
             .map(|row| {
                 (
                     i64_at(row, 0).expect("id"),
-                    serde_json::from_str(&text_at(row, 1).expect("config")).expect("config json"),
+                    crate::codec::decode_value(value_at(row, 1).expect("config"))
+                        .expect("config codec"),
                 )
             })
             .collect();

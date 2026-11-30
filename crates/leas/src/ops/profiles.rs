@@ -1381,7 +1381,7 @@ pub(crate) mod leas_db_helper {
         use leas_proto::proto_spec::{
             ProtocolConfig, SecurityConfig, SecurityType, TransportType, VlessConfig,
         };
-        use toasty::{Deferred, Json};
+        use toasty::Deferred;
         Protocol {
             id: ProtocolId::new(id),
             sig: id,
@@ -1395,7 +1395,7 @@ pub(crate) mod leas_db_helper {
                 fp: None,
                 insecure: None,
             },
-            config: Deferred::from(Json(ProtocolConfig::Vless(VlessConfig {
+            config: Deferred::from(leas_db::codec::Bin(ProtocolConfig::Vless(VlessConfig {
                 uuid: format!("00000000-0000-0000-0000-{id:012}").into(),
                 uuid_origin: None,
                 security: SecurityConfig::default(),
@@ -1420,7 +1420,7 @@ mod uid_fixed_point_tests {
     use leas_proto::proto_spec::{
         EndpointEssentials, ProtocolConfig, ProtocolKind, SecurityType, TransportType,
     };
-    use toasty::{Deferred, Json};
+    use toasty::Deferred;
 
     /// Row 20 at the level it actually claims: `uid(parse(export(row))) ==
     /// uid(row)` **for a stored row**. The proto-crate test proves re-parse
@@ -1465,7 +1465,7 @@ mod uid_fixed_point_tests {
                     fp: None,
                     insecure: None,
                 },
-                config: Deferred::from(Json(stored_config.clone())),
+                config: Deferred::from(leas_db::codec::Bin(stored_config.clone())),
                 created_at: 0,
                 links: Deferred::default(),
             };

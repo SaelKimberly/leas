@@ -1009,7 +1009,10 @@ impl ProtoIdentity for VlessConfig {
         if let Some(mux) = &self.mux {
             w.str(ID_MUX, &mux.identity_token());
         }
-        w.cred("uuid", &self.uuid);
+        match self.uuid.as_uuid() {
+            Some(uuid) => w.cred_bytes("uuid", uuid.as_bytes()),
+            None => w.cred("uuid", self.uuid.as_str()),
+        }
     }
 }
 

@@ -105,7 +105,7 @@ erDiagram
         TEXT security_sni "SNI (tls + reality)"
         TEXT security_fp "fingerprint"
         BOOLEAN security_insecure
-        TEXT config "JSON ProtocolConfig"
+        BLOB config "versioned rmp ProtocolConfig"
         BIGINT created_at
     }
     profile_stats {
@@ -624,7 +624,7 @@ flowchart LR
     C --> D{native capable?}
     D -- yes --> E[NativeCoreServer in-process]
     D -- no --> F[subprocess: xray-core / sing-box]
-    B -.->|reads the deferred JSON| G[protocols.config]
+    B -.->|reads the deferred blob| G[protocols.config]
 ```
 
 ## Query map

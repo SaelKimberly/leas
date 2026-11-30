@@ -26,6 +26,7 @@ pub use write_behind::{
     SourceBatch, SourcePatch, SourceSpec, WriteBehind,
 };
 
+pub mod codec;
 pub mod database;
 pub mod driver;
 pub mod endpoint_ip;

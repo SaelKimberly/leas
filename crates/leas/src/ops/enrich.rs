@@ -1356,7 +1356,7 @@ mod tests {
                     fp: None,
                     insecure: None,
                 },
-                config: toasty::Deferred::from(toasty::Json(config)),
+                config: toasty::Deferred::from(leas_db::codec::Bin(config)),
                 created_at: 0,
                 links: toasty::Deferred::default(),
             };

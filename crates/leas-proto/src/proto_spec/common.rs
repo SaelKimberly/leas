@@ -958,16 +958,35 @@ pub(crate) fn write_security(w: &mut IdentityWriter, security: &SecurityConfig) 
             w.nonempty_str(SEC_ECH, opts.ech.as_deref());
             w.opt_flag(SEC_VCN, opts.vcn);
             w.nonempty_str(SEC_PCS, opts.pcs.as_deref());
-            w.nonempty_str(SEC_PIN_SHA256, opts.pin_sha256.as_deref());
+            if let Some(pin) = opts.pin_sha256.as_ref() {
+                match pin.as_bytes() {
+                    Some(bytes) => w.nonempty_bytes(SEC_PIN_SHA256, Some(bytes)),
+                    None => w.nonempty_str(SEC_PIN_SHA256, Some(pin.as_str())),
+                }
+            }
         }
         Some(TlsConfig::Reality(opts)) => {
             w.str(SEC_KIND, "reality");
             w.nonempty_str(SEC_SNI, opts.sni.as_deref());
             w.nonempty_str(SEC_FP, opts.fp.as_deref());
-            w.nonempty_str(SEC_PBK, opts.pbk.as_deref());
-            w.nonempty_str(SEC_SID, opts.sid.as_deref());
+            if let Some(pbk) = opts.pbk.as_ref() {
+                match pbk.as_bytes() {
+                    Some(bytes) => w.nonempty_bytes(SEC_PBK, Some(bytes)),
+                    None => w.nonempty_str(SEC_PBK, Some(pbk.as_str())),
+                }
+            }
+            match opts.sid.as_ref() {
+                Some(sid) if sid.is_valid() => w.nonempty_bytes(SEC_SID, Some(sid.as_bytes())),
+                Some(sid) => w.nonempty_str(SEC_SID, Some(sid.as_str())),
+                None => {}
+            }
             w.nonempty_str(SEC_SPX, opts.spx.as_deref());
-            w.nonempty_str(SEC_PQV, opts.mldsa65_verify.as_deref());
+            if let Some(key) = opts.mldsa65_verify.as_ref() {
+                match key.as_bytes() {
+                    Some(bytes) => w.nonempty_bytes(SEC_PQV, Some(bytes)),
+                    None => w.nonempty_str(SEC_PQV, Some(key.as_str())),
+                }
+            }
         }
         None => {}
     }

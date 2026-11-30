@@ -4349,7 +4349,7 @@ mod tests {
         use leas_proto::proto_spec::{
             PluginSpec, ProtocolConfig, ProtocolKind, SecurityType, SsConfig, TransportType,
         };
-        use toasty::{Deferred, Json};
+        use toasty::Deferred;
 
         let mut row = fake_row(id, host, 1);
         let link = row.links[0].clone();
@@ -4366,7 +4366,7 @@ mod tests {
                 fp: None,
                 insecure: None,
             },
-            config: Deferred::from(Json(ProtocolConfig::Ss(SsConfig {
+            config: Deferred::from(leas_db::codec::Bin(ProtocolConfig::Ss(SsConfig {
                 method: "aes-256-gcm".into(),
                 password: "pw".into(),
                 security: SecurityConfig::default(),

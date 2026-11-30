@@ -208,7 +208,7 @@ mod tests {
         CoreTarget as ProtoCoreType, ProtocolKind, SecurityConfig, SecurityType, TransportType,
         VlessConfig,
     };
-    use toasty::{Deferred, Json};
+    use toasty::Deferred;
 
     pub(super) fn ts(secs: i64) -> i64 {
         secs
@@ -267,7 +267,7 @@ mod tests {
             proto_kind,
             transport: tcp_transport(),
             security: no_security(),
-            config: Deferred::from(Json(config)),
+            config: Deferred::from(leas_db::codec::Bin(config)),
             created_at: ts(0),
             links: Deferred::default(),
         }

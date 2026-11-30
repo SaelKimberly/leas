@@ -653,7 +653,10 @@ impl ProtoIdentity for VmessConfig {
             self.alter_id.as_deref().filter(|v| !v.is_empty()),
             "0",
         );
-        w.cred("uuid", &self.uuid);
+        match self.uuid.as_uuid() {
+            Some(uuid) => w.cred_bytes("uuid", uuid.as_bytes()),
+            None => w.cred("uuid", self.uuid.as_str()),
+        }
     }
 }
 

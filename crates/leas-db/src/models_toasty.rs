@@ -15,7 +15,9 @@ use std::collections::HashMap;
 
 use jiff::Timestamp;
 use leas_proto::proto_spec::{ProtocolConfig, ProtocolKind, SecurityType, TransportType};
-use toasty::{Deferred, Json};
+use toasty::Deferred;
+
+use crate::codec::Bin;
 
 // ── Typed embed types ───────────────────────────────────────────────────
 //
@@ -597,9 +599,9 @@ pub struct Protocol {
     pub proto_kind: ProtocolKind,
     pub transport: Transport, // embed (T7): transport kind (display projection)
     pub security: Security,   // embed (T7): security type/sni/fp/insecure
-    /// Full exact definition, sans host/port.
-    #[column(type = text)]
-    pub config: Deferred<Json<ProtocolConfig>>,
+    /// Full exact definition, sans host/port, as the versioned binary codec.
+    #[column(type = blob)]
+    pub config: Deferred<Bin<ProtocolConfig>>,
     pub created_at: i64, // epoch seconds (stamped by the writer)
     #[has_many]
     pub links: Deferred<Vec<ProfileStats>>,
@@ -1436,7 +1438,7 @@ mod tests {
                 fp: None,
                 insecure: None,
             },
-            config: Deferred::from(Json(vless_config())),
+            config: Deferred::from(crate::codec::Bin(vless_config())),
             created_at: 0,
             links: Deferred::default(),
         };

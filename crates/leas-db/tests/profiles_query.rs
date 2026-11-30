@@ -15,7 +15,7 @@ use leas_proto::proto_spec::common::TransportConfig;
 use leas_proto::proto_spec::{
     ProtocolConfig, ProtocolKind, SecurityConfig, SecurityType, TransportType, VlessConfig,
 };
-use toasty::{Deferred, Json};
+use toasty::Deferred;
 
 /// Epoch seconds — the storage unit of every timestamp column.
 const fn ts(secs: i64) -> i64 {
@@ -98,7 +98,7 @@ async fn seed_link_with(
             fp: None,
             insecure: None,
         },
-        config: Deferred::from(Json(ProtocolConfig::Vless(VlessConfig {
+        config: Deferred::from(leas_db::codec::Bin(ProtocolConfig::Vless(VlessConfig {
             uuid: "00000000-0000-0000-0000-000000000000".to_string().into(),
             uuid_origin: None,
             security: SecurityConfig::default(),
@@ -1946,7 +1946,7 @@ async fn a_stale_weight_version_is_recomputed_at_open() {
                 fp: None,
                 insecure: None,
             },
-            config: Deferred::from(Json(ProtocolConfig::Vless(VlessConfig {
+            config: Deferred::from(leas_db::codec::Bin(ProtocolConfig::Vless(VlessConfig {
                 uuid: "00000000-0000-0000-0000-000000000000".to_string().into(),
                 uuid_origin: None,
                 security: SecurityConfig::default(),

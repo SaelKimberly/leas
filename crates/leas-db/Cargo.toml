@@ -37,8 +37,10 @@ async-trait.workspace = true
 # ============ Time ============
 jiff = { workspace = true }
 
-# ============ JSON (the projection decodes the stored JSON-array columns) ============
+# ============ JSON / binary config codec ============
+serde.workspace = true
 serde_json.workspace = true
+rmp-serde.workspace = true
 
 # ============ Typed proto configs ============
 leas-proto = { path = "../leas-proto", version = "0.1.0" }

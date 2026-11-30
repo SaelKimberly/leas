@@ -407,7 +407,10 @@ impl ProtoIdentity for TuicConfig {
             "bbr",
         );
         w.opt_str(ID_UDP_RELAY_MODE, self.udp_relay_mode.as_deref(), "native");
-        w.cred("uuid", &self.uuid);
+        match self.uuid.as_uuid() {
+            Some(uuid) => w.cred_bytes("uuid", uuid.as_bytes()),
+            None => w.cred("uuid", self.uuid.as_str()),
+        }
         w.cred("password", &self.password);
     }
 }
