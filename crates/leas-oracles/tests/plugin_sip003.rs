@@ -242,7 +242,7 @@ fn client_params(
     NativeConnectParams::new(
         ProtocolConfig::Ss(SsConfig {
             method: METHOD.into(),
-            password: PASSWORD.to_string(),
+            password: PASSWORD.into(),
             security,
             remarks: None,
             plugin: Some(PluginSpec::from_parts(Some("obfs-local"), plugin_opts)),

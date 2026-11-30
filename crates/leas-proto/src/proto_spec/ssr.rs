@@ -38,6 +38,7 @@
 //! - subconverter: `subparser.cpp` `explodeSSR()`, `subexport.cpp`
 //! - sing-box: `option/shadowsocksr.go`
 
+use super::canonical::SecretString;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -72,7 +73,7 @@ pub struct SsrConfig {
     pub protocol: TinyText,
     pub method: TinyText,
     pub obfs: TinyText,
-    pub password: String,
+    pub password: SecretString,
     pub params: std::collections::HashMap<String, String>,
     pub remarks: Option<TinyText>,
 }
@@ -142,7 +143,7 @@ impl SsrConfig {
             protocol,
             method,
             obfs,
-            password: password.to_string(),
+            password: password.into(),
             params,
             remarks,
         };
@@ -188,11 +189,11 @@ impl SsrConfig {
             format!("{host}:{}", endpoint.port)
         };
         let raw = format!(
-            "{hostport}:{proto}:{method}:{obfs}:{password}/?{query_str}",
+            "{hostport}:{proto}:{method}:{obfs}:{}/?{query_str}",
+            self.password.exposed(),
             proto = self.protocol,
             method = self.method,
             obfs = self.obfs,
-            password = self.password,
             query_str = query_str,
         );
         let encoded = base64::prelude::BASE64_URL_SAFE_NO_PAD.encode(raw.as_bytes());
@@ -213,7 +214,7 @@ impl SsrConfig {
             server: endpoint.host.clone(),
             port: endpoint.port,
             cipher: self.method.to_string(),
-            password: self.password.clone(),
+            password: self.password.exposed().to_owned(),
             protocol: self.protocol.to_string(),
             obfs: self.obfs.to_string(),
             protocol_param: self.params.get("protocol_param").cloned(),
@@ -240,7 +241,7 @@ impl SsrConfig {
                     protocol: TinyText::from(c.protocol.as_str()),
                     method: TinyText::from(c.cipher.as_str()),
                     obfs: TinyText::from(c.obfs.as_str()),
-                    password: c.password.clone(),
+                    password: c.password.as_str().into(),
                     params,
                     remarks: match c.name.as_str() {
                         "" => None,
@@ -419,7 +420,7 @@ impl ProtoIdentity for SsrConfig {
             .get("obfs_param")
             .or_else(|| self.params.get("obfsparam"));
         w.opt_str(ID_OBFS_PARAM, obfs_param.map(String::as_str), "");
-        w.cred("password", &self.password);
+        w.cred("password", self.password.exposed());
         w.cred("method", self.method.as_str());
     }
 }

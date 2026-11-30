@@ -21,6 +21,7 @@
 //! # Upstream References
 //!
 //! - sing-box: `option/naive.go` — `NaiveOutboundOptions`
+use super::canonical::SecretString;
 use crate::urlx::{HostSpec, RawUrlX, SchemeX, TinyText};
 
 use serde::{Deserialize, Serialize};
@@ -52,7 +53,7 @@ use crate::proto_spec::common::{
 #[serde(rename_all = "snake_case")]
 pub struct NaiveConfig {
     pub username: String,
-    pub password: String,
+    pub password: SecretString,
     #[serde(default, skip_serializing_if = "SecurityConfig::is_empty")]
     pub security: SecurityConfig,
     pub remarks: Option<TinyText>,
@@ -92,7 +93,7 @@ impl NaiveConfig {
 
         let config = Self {
             username: username.to_string(),
-            password: password.to_string(),
+            password: password.into(),
             security: SecurityConfig {
                 tls: Some(TlsConfig::Tls(TlsOpts::default())),
                 enc: None,
@@ -124,7 +125,7 @@ impl NaiveConfig {
         Ok(format!(
             "naive+https://{}:{}@{hostport}{fragment}",
             urlencoding::encode(&self.username),
-            urlencoding::encode(&self.password),
+            urlencoding::encode(self.password.exposed()),
         ))
     }
 }
@@ -143,7 +144,7 @@ impl NaiveConfig {
             server: endpoint.host.clone(),
             port: endpoint.port,
             username: self.username.clone(),
-            password: self.password.clone(),
+            password: self.password.exposed().to_owned(),
             tls,
             servername,
             skip_cert_verify,
@@ -157,7 +158,7 @@ impl NaiveConfig {
             ClashProxy::Naive(c) => {
                 let config = Self {
                     username: c.username.clone(),
-                    password: c.password.clone(),
+                    password: c.password.as_str().into(),
                     security: clash_tls_to_security(
                         c.tls,
                         c.servername.as_deref(),
@@ -281,7 +282,7 @@ impl ProtoIdentity for NaiveConfig {
         // lives on the ParsedProto boundary, never in the config payload (T5).
         super::common::write_security_mandatory(w, &self.security);
         w.cred("username", &self.username);
-        w.cred("password", &self.password);
+        w.cred("password", self.password.exposed());
     }
 }
 

@@ -348,7 +348,7 @@ async fn both_clients_emit_the_same_ws_framing() {
     let params = NativeConnectParams::new(
         ProtocolConfig::Ss(SsConfig {
             method: METHOD.into(),
-            password: PASSWORD.to_string(),
+            password: PASSWORD.into(),
             security: SecurityConfig::default(),
             remarks: None,
             plugin: Some(PluginSpec::from_parts(

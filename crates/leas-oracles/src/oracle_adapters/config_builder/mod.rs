@@ -365,7 +365,7 @@ mod tests {
     pub(super) fn ss_config(method: &str) -> ProtocolConfig {
         ProtocolConfig::Ss(leas_proto::proto_spec::SsConfig {
             method: method.into(),
-            password: "pw".to_string(),
+            password: "pw".into(),
             security: SecurityConfig::default(),
             remarks: None,
             plugin: None,
@@ -397,7 +397,7 @@ mod tests {
 
     pub(super) fn hy2_config() -> ProtocolConfig {
         ProtocolConfig::Hysteria2(leas_proto::proto_spec::Hysteria2Config {
-            auth: "hy2-secret".to_string(),
+            auth: "hy2-secret".into(),
             security: SecurityConfig::default(),
             obfs: None,
             obfs_password: None,
@@ -512,7 +512,7 @@ mod tests {
         let endpoint = endpoint("example.com", 443);
         let tuic = ProtocolConfig::Tuic(leas_proto::proto_spec::TuicConfig {
             uuid: "00000000-0000-0000-0000-000000000000".to_string().into(),
-            password: "pw".to_string(),
+            password: "pw".into(),
             congestion_control: None,
             udp_relay_mode: None,
             security: SecurityConfig::default(),
@@ -638,7 +638,7 @@ mod tests {
     fn shadowsocks_method_reads_typed_config() {
         let ss = ProtocolConfig::Ss(leas_proto::proto_spec::SsConfig {
             method: "aes-256-gcm".into(),
-            password: "pw".to_string(),
+            password: "pw".into(),
             security: SecurityConfig::default(),
             remarks: None,
             plugin: None,

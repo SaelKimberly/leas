@@ -68,7 +68,10 @@ pub async fn connect(
                 detail: "server selected password auth but no username is configured".into(),
             });
         };
-        let pass = cfg.password.as_deref().unwrap_or("");
+        let pass = cfg
+            .password
+            .as_ref()
+            .map_or("", leas_proto::proto_spec::canonical::SecretString::exposed);
         tokio::time::timeout(limit, client_auth(&mut stream, user, pass))
             .await
             .map_err(|_| NativeError::Timeout {

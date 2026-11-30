@@ -20,6 +20,7 @@
 //! # References
 //! - sing-box: `option/ssh.go` — `SSHOutboundOptions`
 
+use super::canonical::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -45,10 +46,10 @@ use crate::urlx::{HostSpec, RawUrlX, SchemeX, TinyText};
 #[serde(rename_all = "snake_case")]
 pub struct SshConfig {
     pub user: Option<String>,
-    pub password: Option<String>,
-    pub private_key: Option<String>,
+    pub password: Option<SecretString>,
+    pub private_key: Option<SecretString>,
     pub private_key_path: Option<String>,
-    pub private_key_passphrase: Option<String>,
+    pub private_key_passphrase: Option<SecretString>,
     pub host_key: Option<Vec<String>>,
     pub host_key_algorithms: Option<Vec<String>>,
     pub client_version: Option<String>,
@@ -84,8 +85,16 @@ impl SshConfig {
             server: endpoint.host.clone(),
             port: endpoint.port,
             user: self.user.clone().unwrap_or_default(),
-            password: self.password.clone(),
-            private_key: self.private_key.clone(),
+            password: self
+                .password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed)
+                .map(str::to_owned),
+            private_key: self
+                .private_key
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed)
+                .map(str::to_owned),
             private_key_path: self.private_key_path.clone(),
             host_key: self.host_key.clone(),
             host_key_algorithms: self.host_key_algorithms.clone(),
@@ -101,8 +110,8 @@ impl SshConfig {
             ClashProxy::Ssh(c) => {
                 let config = Self {
                     user: Some(c.user.clone()),
-                    password: c.password.clone(),
-                    private_key: c.private_key.clone(),
+                    password: c.password.as_ref().map(|p| p.as_str().into()),
+                    private_key: c.private_key.as_ref().map(|p| p.as_str().into()),
                     private_key_path: c.private_key_path.clone(),
                     private_key_passphrase: None,
                     host_key: c.host_key.clone(),
@@ -223,11 +232,23 @@ impl ProtoIdentity for SshConfig {
             w.list_str(ID_HOST_KEY_ALGORITHMS, algos);
         }
         w.present_str(ID_CLIENT_VERSION, self.client_version.as_deref());
-        w.cred("password", self.password.as_deref().unwrap_or(""));
-        w.cred("private_key", self.private_key.as_deref().unwrap_or(""));
+        w.cred(
+            "password",
+            self.password
+                .as_ref()
+                .map_or("", crate::proto_spec::canonical::SecretString::exposed),
+        );
+        w.cred(
+            "private_key",
+            self.private_key
+                .as_ref()
+                .map_or("", crate::proto_spec::canonical::SecretString::exposed),
+        );
         w.cred(
             "private_key_passphrase",
-            self.private_key_passphrase.as_deref().unwrap_or(""),
+            self.private_key_passphrase
+                .as_ref()
+                .map_or("", crate::proto_spec::canonical::SecretString::exposed),
         );
     }
 }
@@ -271,10 +292,20 @@ impl SshConfig {
             "server_port": ep.port,
             "user": self.user.as_deref().unwrap_or("root"),
         });
-        if let Some(password) = self.password.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(password) = self
+            .password
+            .as_ref()
+            .map(crate::proto_spec::canonical::SecretString::exposed)
+            .filter(|s| !s.is_empty())
+        {
             out["password"] = json!(password);
         }
-        if let Some(key) = self.private_key.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(key) = self
+            .private_key
+            .as_ref()
+            .map(crate::proto_spec::canonical::SecretString::exposed)
+            .filter(|s| !s.is_empty())
+        {
             out["private_key"] = json!([key]);
         }
         if let Some(path) = &self.private_key_path {
@@ -340,7 +371,12 @@ mod tests {
             other => panic!("expected SshConfig, got {other:?}"),
         };
         assert_eq!(cfg.user.as_deref(), Some("root"));
-        assert_eq!(cfg.password.as_deref(), Some("sekrit"));
+        assert_eq!(
+            cfg.password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed),
+            Some("sekrit")
+        );
         assert_eq!(
             cfg.private_key_path.as_deref(),
             Some("/home/user/.ssh/id_ed25519")

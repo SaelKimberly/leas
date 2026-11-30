@@ -30,6 +30,7 @@
 //! - mihomo: `adapter/outbound/anytls.go` — `AnyTlsOption`
 //! - subconverter: `subparser.cpp` `explodeAnyTLS()`
 
+use super::canonical::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -58,7 +59,7 @@ use crate::urlx::{HostSpec, RawUrlX, SchemeX, TinyText};
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(rename_all = "snake_case")]
 pub struct AnyTlsConfig {
-    pub password: Option<String>,
+    pub password: Option<SecretString>,
     #[serde(default, skip_serializing_if = "SecurityConfig::is_empty")]
     pub security: SecurityConfig,
     pub remarks: Option<TinyText>,
@@ -128,7 +129,7 @@ impl AnyTlsConfig {
         let remarks = utils::decode_fragment(raw)?;
 
         let config = Self {
-            password,
+            password: password.map(Into::into),
             security,
             remarks,
         };
@@ -153,7 +154,10 @@ impl AnyTlsConfig {
 
         let mut parts: Vec<String> = Vec::new();
         if let Some(password) = &self.password {
-            parts.push(format!("password={}", urlencoding::encode(password)));
+            parts.push(format!(
+                "password={}",
+                urlencoding::encode(password.exposed())
+            ));
         }
         if let Some(TlsConfig::Tls(opts)) = &self.security.tls {
             if let Some(sni) = &opts.sni
@@ -196,7 +200,11 @@ impl AnyTlsConfig {
             name,
             server: endpoint.host.clone(),
             port: endpoint.port,
-            password: self.password.clone().unwrap_or_default(),
+            password: self
+                .password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed)
+                .map_or_else(String::new, str::to_owned),
             tls: Some(true),
             servername: self.security.sni().map(std::string::ToString::to_string),
             skip_cert_verify: self.security.insecure(),
@@ -236,7 +244,7 @@ impl AnyTlsConfig {
                     security = SecurityConfig::default();
                 }
                 let config = Self {
-                    password: Some(c.password.clone()),
+                    password: Some(c.password.as_str().into()),
                     security,
                     remarks: match c.name.as_str() {
                         "" => None,
@@ -355,7 +363,12 @@ impl ProtoIdentity for AnyTlsConfig {
         // Endpoint (host/port) intentionally absent from the identity — it
         // lives on the ParsedProto boundary, never in the config payload (T5).
         super::common::write_security_mandatory(w, &self.security);
-        w.cred("password", self.password.as_deref().unwrap_or(""));
+        w.cred(
+            "password",
+            self.password
+                .as_ref()
+                .map_or("", crate::proto_spec::canonical::SecretString::exposed),
+        );
     }
 }
 
@@ -467,7 +480,12 @@ mod tests {
 
         assert_eq!(parsed.protocol.proto_kind, ProtocolKind::AnyTls);
         let cfg = config(parsed);
-        assert_eq!(cfg.password.as_deref(), Some("secret"));
+        assert_eq!(
+            cfg.password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed),
+            Some("secret")
+        );
         assert_no_top_level_host_port(&cfg);
     }
 
@@ -486,7 +504,12 @@ mod tests {
         assert_eq!(parsed.endpoints[0].host, "example.com");
         assert_eq!(parsed.endpoints[0].host_type, HostKind::Dns);
         let cfg = config(parsed);
-        assert_eq!(cfg.password.as_deref(), Some("secret"));
+        assert_eq!(
+            cfg.password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed),
+            Some("secret")
+        );
         assert_eq!(cfg.security.sni(), Some("real-target.com"));
         assert_eq!(cfg.security.insecure(), Some(true));
     }
@@ -494,7 +517,12 @@ mod tests {
     #[test]
     fn test_anytls_auth_alias() {
         let cfg = config(parse("anytls://1.2.3.4:8080?auth=mysecret"));
-        assert_eq!(cfg.password.as_deref(), Some("mysecret"));
+        assert_eq!(
+            cfg.password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed),
+            Some("mysecret")
+        );
     }
 
     // ── Identity: endpoint-free uid ───────────────────────────────────────
@@ -572,7 +600,12 @@ mod tests {
             ProtocolConfig::AnyTls(c) => c,
             other => panic!("expected AnyTlsConfig, got {other:?}"),
         };
-        assert_eq!(cfg.password.as_deref(), Some("secret"));
+        assert_eq!(
+            cfg.password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed),
+            Some("secret")
+        );
         // Explicit Clash servername stays in the config (host-free mandate).
         assert_eq!(cfg.security.sni(), Some("real-target.com"));
         assert_no_top_level_host_port(cfg);
@@ -601,7 +634,13 @@ mod tests {
         let url = "anytls://1.2.3.4:8080?password=secret";
         let bridged = AnyTlsConfig::try_parse(&RawUrlX::from(url)).expect("bridged parse");
         assert_eq!(bridged.schema(), SchemeX::AnyTLS);
-        assert_eq!(bridged.password.as_deref(), Some("secret"));
+        assert_eq!(
+            bridged
+                .password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed),
+            Some("secret")
+        );
         // host/port accessors are gone — the endpoint lives on ParsedProto.
         assert_eq!(bridged.host(), None);
         assert_eq!(bridged.port(), None);

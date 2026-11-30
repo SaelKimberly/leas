@@ -427,7 +427,7 @@ pub async fn connect_to(
     let cipher = method
         .stream()
         .ok_or_else(|| config_error("shadowsocks legacy method has no cipher"))?;
-    let key = password_key(method, &cfg.password)?;
+    let key = password_key(method, cfg.password.exposed())?;
     let first = encode_addr_port_last(target)?;
     let mut stream = SsLegacyStream::new(stream, cipher, key);
     stream

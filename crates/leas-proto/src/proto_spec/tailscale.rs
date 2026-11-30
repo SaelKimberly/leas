@@ -21,6 +21,7 @@
 //! # References
 //! - sing-box: `option/tailscale.go` — `TailscaleEndpointOptions`
 
+use super::canonical::SecretString;
 use serde::{Deserialize, Serialize};
 
 use super::identity::IdentityWriter;
@@ -47,7 +48,7 @@ use crate::urlx::{HostSpec, RawUrlX, SchemeX, TinyText};
 #[serde(rename_all = "snake_case")]
 pub struct TailscaleConfig {
     pub hostname: Option<String>,
-    pub auth_key: Option<String>,
+    pub auth_key: Option<SecretString>,
     pub control_url: Option<String>,
     pub state_directory: Option<String>,
     pub ephemeral: Option<bool>,
@@ -87,7 +88,11 @@ impl TailscaleConfig {
             server: endpoint.host.clone(),
             port: endpoint.port,
             hostname: self.hostname.clone().unwrap_or_default(),
-            auth_key: self.auth_key.clone(),
+            auth_key: self
+                .auth_key
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed)
+                .map(str::to_owned),
             control_url: self.control_url.clone(),
             state_dir: self.state_directory.clone(),
             ephemeral: self.ephemeral.unwrap_or(false),
@@ -108,7 +113,7 @@ impl TailscaleConfig {
                         "" => None,
                         s => Some(s.to_string()),
                     },
-                    auth_key: c.auth_key.clone(),
+                    auth_key: c.auth_key.as_ref().map(|k| k.as_str().into()),
                     control_url: c.control_url.clone(),
                     state_directory: c.state_dir.clone(),
                     ephemeral: Some(c.ephemeral),
@@ -237,7 +242,12 @@ impl ProtoIdentity for TailscaleConfig {
         if let Some(routes) = &self.advertise_routes {
             w.list_str(ID_ADVERTISE_ROUTES, routes);
         }
-        w.cred("auth_key", self.auth_key.as_deref().unwrap_or(""));
+        w.cred(
+            "auth_key",
+            self.auth_key
+                .as_ref()
+                .map_or("", crate::proto_spec::canonical::SecretString::exposed),
+        );
     }
 }
 
@@ -336,7 +346,12 @@ mod tests {
             other => panic!("expected TailscaleConfig, got {other:?}"),
         };
         assert_eq!(cfg.hostname.as_deref(), Some("node1"));
-        assert_eq!(cfg.auth_key.as_deref(), Some("tskey-auth-abc"));
+        assert_eq!(
+            cfg.auth_key
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed),
+            Some("tskey-auth-abc")
+        );
         assert_eq!(cfg.ephemeral, Some(true));
         // The identity payload must be endpoint-free: no top-level host/port keys.
         let json = serde_json::to_value(cfg).expect("serialize");

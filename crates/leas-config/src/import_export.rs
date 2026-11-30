@@ -82,34 +82,60 @@ pub fn profile_user_id(config: &ProtocolConfig) -> Option<String> {
     match config {
         ProtocolConfig::Vless(c) => non_empty(&c.uuid),
         ProtocolConfig::Vmess(c) => non_empty(&c.uuid),
-        ProtocolConfig::Trojan(c) => non_empty(&c.password),
-        ProtocolConfig::Ss(c) => non_empty(&c.password),
-        ProtocolConfig::Ssr(c) => non_empty(&c.password),
-        ProtocolConfig::Tuic(c) => non_empty(&c.uuid).or_else(|| non_empty(&c.password)),
-        ProtocolConfig::Hysteria2(c) => non_empty(&c.auth),
-        ProtocolConfig::Hysteria1(c) => c.auth.as_deref().and_then(non_empty),
-        ProtocolConfig::Naive(c) => non_empty(&c.username).or_else(|| non_empty(&c.password)),
-        ProtocolConfig::AnyTls(c) => c.password.as_deref().and_then(non_empty),
-        ProtocolConfig::ShadowTls(c) => c.password.as_deref().and_then(non_empty),
-        ProtocolConfig::Socks(c) => c
-            .username
-            .as_deref()
-            .and_then(non_empty)
-            .or_else(|| c.password.as_deref().and_then(non_empty)),
-        ProtocolConfig::Http(c) => c
-            .username
-            .as_deref()
-            .and_then(non_empty)
-            .or_else(|| c.password.as_deref().and_then(non_empty)),
+        ProtocolConfig::Trojan(c) => non_empty(c.password.exposed()),
+        ProtocolConfig::Ss(c) => non_empty(c.password.exposed()),
+        ProtocolConfig::Ssr(c) => non_empty(c.password.exposed()),
+        ProtocolConfig::Tuic(c) => non_empty(&c.uuid).or_else(|| non_empty(c.password.exposed())),
+        ProtocolConfig::Hysteria2(c) => non_empty(c.auth.exposed()),
+        ProtocolConfig::Hysteria1(c) => c
+            .auth
+            .as_ref()
+            .map(leas_proto::proto_spec::canonical::SecretString::exposed)
+            .and_then(non_empty),
+        ProtocolConfig::Naive(c) => {
+            non_empty(&c.username).or_else(|| non_empty(c.password.exposed()))
+        }
+        ProtocolConfig::AnyTls(c) => c
+            .password
+            .as_ref()
+            .map(leas_proto::proto_spec::canonical::SecretString::exposed)
+            .and_then(non_empty),
+        ProtocolConfig::ShadowTls(c) => c
+            .password
+            .as_ref()
+            .map(leas_proto::proto_spec::canonical::SecretString::exposed)
+            .and_then(non_empty),
+        ProtocolConfig::Socks(c) => c.username.as_deref().and_then(non_empty).or_else(|| {
+            c.password
+                .as_ref()
+                .map(leas_proto::proto_spec::canonical::SecretString::exposed)
+                .and_then(non_empty)
+        }),
+        ProtocolConfig::Http(c) => c.username.as_deref().and_then(non_empty).or_else(|| {
+            c.password
+                .as_ref()
+                .map(leas_proto::proto_spec::canonical::SecretString::exposed)
+                .and_then(non_empty)
+        }),
         ProtocolConfig::Wireguard(c) => {
-            non_empty(&c.private_key).or_else(|| non_empty(&c.public_key))
+            non_empty(c.private_key.as_str()).or_else(|| non_empty(&c.public_key))
         }
         ProtocolConfig::Ssh(c) => c
             .user
             .as_deref()
             .and_then(non_empty)
-            .or_else(|| c.password.as_deref().and_then(non_empty))
-            .or_else(|| c.private_key.as_deref().and_then(non_empty)),
+            .or_else(|| {
+                c.password
+                    .as_ref()
+                    .map(leas_proto::proto_spec::canonical::SecretString::exposed)
+                    .and_then(non_empty)
+            })
+            .or_else(|| {
+                c.private_key
+                    .as_ref()
+                    .map(leas_proto::proto_spec::canonical::SecretString::exposed)
+                    .and_then(non_empty)
+            }),
         ProtocolConfig::Tor(_) | ProtocolConfig::Tailscale(_) => None,
         // Placeholder protocols: legacy settings_json blob.
         ProtocolConfig::Redirect(c) | ProtocolConfig::TProxy(c) | ProtocolConfig::Mixed(c) => {
@@ -181,7 +207,7 @@ pub fn validate_ss_config(parsed: &ParsedProto) -> Result<()> {
             "shadowsocks method `{method}` is not a cipher this client can resolve"
         )));
     }
-    if !leas_proto::proto_spec::ss2022_password_usable(method, &cfg.password) {
+    if !leas_proto::proto_spec::ss2022_password_usable(method, cfg.password.exposed()) {
         return Err(ImportError::Validation(format!(
             "shadowsocks-2022 key for method `{method}` is malformed: it is neither base64 \
              nor the exact raw key length"
@@ -711,19 +737,19 @@ fn validate_required_fields(parsed: &ParsedProto) -> Result<(), String> {
             if !endpoint_ok() {
                 return missing("address");
             }
-            cred(&c.password)
+            cred(c.password.exposed())
         }
         ProtocolConfig::Ss(c) => {
             if !endpoint_ok() {
                 return missing("address");
             }
-            cred(&c.password)
+            cred(c.password.exposed())
         }
         ProtocolConfig::Ssr(c) => {
             if !endpoint_ok() {
                 return missing("address");
             }
-            cred(&c.password)
+            cred(c.password.exposed())
         }
         ProtocolConfig::Tuic(c) => {
             if !endpoint_ok() {
@@ -744,7 +770,7 @@ fn validate_required_fields(parsed: &ParsedProto) -> Result<(), String> {
             if !endpoint_ok() {
                 return missing("address");
             }
-            cred(&c.auth)
+            cred(c.auth.exposed())
         }
         ProtocolConfig::Naive(c) => {
             if !endpoint_ok() {
@@ -759,7 +785,11 @@ fn validate_required_fields(parsed: &ParsedProto) -> Result<(), String> {
             if !endpoint_ok() {
                 return missing("address");
             }
-            if c.password.as_deref().unwrap_or("").is_empty() {
+            if c.password
+                .as_ref()
+                .map_or("", leas_proto::proto_spec::canonical::SecretString::exposed)
+                .is_empty()
+            {
                 return missing("user_id");
             }
             Ok(())
@@ -768,7 +798,11 @@ fn validate_required_fields(parsed: &ParsedProto) -> Result<(), String> {
             if !endpoint_ok() {
                 return missing("address");
             }
-            if c.password.as_deref().unwrap_or("").is_empty() {
+            if c.password
+                .as_ref()
+                .map_or("", leas_proto::proto_spec::canonical::SecretString::exposed)
+                .is_empty()
+            {
                 return missing("user_id");
             }
             Ok(())

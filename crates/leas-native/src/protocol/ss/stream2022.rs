@@ -825,7 +825,7 @@ pub async fn connect_to(
             cfg.method
         )));
     }
-    let keys = password_chain(method, &cfg.password)?;
+    let keys = password_chain(method, cfg.password.exposed())?;
     let mut salt = Zeroizing::new(vec![0u8; method.aead().salt_len()]);
     crate::rand::fill_nonsecret(&mut salt);
     let mut stream =
@@ -1426,7 +1426,7 @@ mod tests {
         let password = base64::engine::general_purpose::STANDARD.encode(psk);
         let cfg = SsConfig {
             method: "2022-blake3-aes-256-gcm".into(),
-            password,
+            password: password.into(),
             security: SecurityConfig::default(),
             remarks: None,
             plugin: None,

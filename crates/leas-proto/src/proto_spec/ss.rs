@@ -45,6 +45,7 @@
 //! - subconverter: `subparser.cpp` `explodeSS()`
 //! - go-shadowsocks2: `parseURL()` (plain format)
 
+use super::canonical::SecretString;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -80,7 +81,7 @@ use crate::proto_spec::common::{clash_to_endpoint, host_kind_for};
 #[serde(rename_all = "snake_case")]
 pub struct SsConfig {
     pub method: TinyText,
-    pub password: String,
+    pub password: SecretString,
     #[serde(default, skip_serializing_if = "SecurityConfig::is_empty")]
     pub security: SecurityConfig,
     pub remarks: Option<TinyText>,
@@ -168,7 +169,7 @@ impl SsConfig {
         let proto_kind = proto_kind_for_method(method);
         let config = Self {
             method: TinyText::from(method),
-            password: password.to_string(),
+            password: password.into(),
             security: SecurityConfig::default(),
             remarks,
             plugin,
@@ -185,7 +186,7 @@ impl SsConfig {
     /// Rebuild the share URL from this endpoint-free config plus the endpoint
     /// essentials. Endpoint host/port come from `endpoint`.
     pub fn reconstruct_proto(&self, endpoint: &EndpointEssentials) -> Result<String, ParseError> {
-        let userinfo = format!("{}:{}", self.method, self.password);
+        let userinfo = format!("{}:{}", self.method, self.password.exposed());
         let encoded = base64::prelude::BASE64_URL_SAFE_NO_PAD.encode(userinfo.as_bytes());
         let host = endpoint.host.as_str();
         let hostport = if host.contains(':') {
@@ -232,7 +233,7 @@ impl SsConfig {
             server: endpoint.host.clone(),
             port: endpoint.port,
             cipher: self.method.to_string(),
-            password: self.password.clone(),
+            password: self.password.exposed().to_owned(),
             udp: None,
             udp_over_tcp: None,
             plugin: self.plugin.as_ref().map(|spec| spec.name.to_string()),
@@ -254,7 +255,7 @@ impl SsConfig {
                 let proto_kind = proto_kind_for_method(&method);
                 let config = Self {
                     method,
-                    password: c.password.clone(),
+                    password: c.password.as_str().into(),
                     security: SecurityConfig::default(),
                     remarks: match c.name.as_str() {
                         "" => None,
@@ -563,7 +564,7 @@ impl ProtoIdentity for SsConfig {
             }
         }
         w.cred("method", self.method.as_str());
-        w.cred("password", &self.password);
+        w.cred("password", self.password.exposed());
     }
 }
 

@@ -238,7 +238,7 @@ pub async fn dial(
         conn.clone(),
         Arc::clone(&phase),
         uuid,
-        cfg.password.clone(),
+        cfg.password.exposed().to_owned(),
         accepted,
     );
     let guard = spawn_heartbeat(conn.clone(), endpoint);

@@ -41,6 +41,7 @@ jiff = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true
 rmp-serde.workspace = true
+zeroize.workspace = true
 
 # ============ Typed proto configs ============
 leas-proto = { path = "../leas-proto", version = "0.1.0" }

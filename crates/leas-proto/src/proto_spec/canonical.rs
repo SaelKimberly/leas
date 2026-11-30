@@ -14,6 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
 use crate::urlx::TinyText;
+use zeroize::Zeroize;
 
 fn decode_b64(raw: &str) -> Option<Vec<u8>> {
     use base64::Engine as _;
@@ -64,7 +65,7 @@ where
 /// A fixed-length public key with a canonical string spelling.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct CanonicalKey<const N: usize> {
-    text: TinyText,
+    text: SecretString,
     bytes: Option<[u8; N]>,
     url_safe: bool,
 }
@@ -85,7 +86,7 @@ impl<const N: usize> CanonicalKey<N> {
             },
         );
         Self {
-            text: TinyText::from(text),
+            text: SecretString::new(text),
             bytes,
             url_safe,
         }
@@ -99,7 +100,7 @@ impl<const N: usize> CanonicalKey<N> {
             encode_std(&bytes)
         };
         Self {
-            text: TinyText::from(text),
+            text: SecretString::new(text),
             bytes: Some(bytes),
             url_safe,
         }
@@ -116,26 +117,29 @@ impl<const N: usize> CanonicalKey<N> {
     }
 
     #[must_use]
-    pub fn into_bytes(self) -> Option<[u8; N]> {
-        self.bytes
-    }
-
-    #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.text
+        self.text.exposed()
+    }
+}
+
+impl<const N: usize> Drop for CanonicalKey<N> {
+    fn drop(&mut self) {
+        if let Some(bytes) = &mut self.bytes {
+            bytes.zeroize();
+        }
     }
 }
 
 impl<const N: usize> Deref for CanonicalKey<N> {
     type Target = str;
     fn deref(&self) -> &Self::Target {
-        &self.text
+        self.text.exposed()
     }
 }
 
 impl<const N: usize> fmt::Display for CanonicalKey<N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.text)
+        f.write_str(self.text.exposed())
     }
 }
 
@@ -147,19 +151,19 @@ impl<const N: usize> fmt::Debug for CanonicalKey<N> {
 
 impl<const N: usize> PartialEq<str> for CanonicalKey<N> {
     fn eq(&self, other: &str) -> bool {
-        self.text.as_str() == other
+        self.text.exposed() == other
     }
 }
 
 impl<const N: usize> PartialEq<&str> for CanonicalKey<N> {
     fn eq(&self, other: &&str) -> bool {
-        self.text.as_str() == *other
+        self.text.exposed() == *other
     }
 }
 
 impl<const N: usize> PartialEq<String> for CanonicalKey<N> {
     fn eq(&self, other: &String) -> bool {
-        self.text.as_str() == other
+        self.text.exposed() == other
     }
 }
 
@@ -178,11 +182,11 @@ impl<const N: usize> From<&str> for CanonicalKey<N> {
 impl<const N: usize> Serialize for CanonicalKey<N> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if serializer.is_human_readable() {
-            serializer.serialize_str(&self.text)
+            serializer.serialize_str(self.text.exposed())
         } else if let Some(bytes) = self.bytes {
             serializer.serialize_bytes(&bytes)
         } else {
-            serializer.serialize_str(&self.text)
+            serializer.serialize_str(self.text.exposed())
         }
     }
 }
@@ -195,7 +199,7 @@ impl<'de, const N: usize> Deserialize<'de> for CanonicalKey<N> {
                 let bytes = <[u8; N]>::try_from(bytes)
                     .map_err(|_| de::Error::custom("wrong fixed-key byte length"))?;
                 Ok(Self {
-                    text: TinyText::from(encode_std(&bytes)),
+                    text: SecretString::new(encode_std(&bytes)),
                     bytes: Some(bytes),
                     url_safe: false,
                 })
@@ -415,7 +419,7 @@ impl Deref for ShortId {
 
 impl fmt::Display for ShortId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.text)
+        f.write_str(self.text.as_str())
     }
 }
 
@@ -440,7 +444,7 @@ impl From<&str> for ShortId {
 impl Serialize for ShortId {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if serializer.is_human_readable() {
-            serializer.serialize_str(&self.text)
+            serializer.serialize_str(self.text.as_str())
         } else {
             serializer.serialize_bytes(&self.bytes)
         }
@@ -506,7 +510,7 @@ impl Deref for Mldsa65Verify {
 
 impl fmt::Display for Mldsa65Verify {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.text)
+        f.write_str(self.text.as_str())
     }
 }
 
@@ -531,11 +535,11 @@ impl From<&str> for Mldsa65Verify {
 impl Serialize for Mldsa65Verify {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if serializer.is_human_readable() {
-            serializer.serialize_str(&self.text)
+            serializer.serialize_str(self.text.as_str())
         } else if let Some(bytes) = &self.bytes {
             serializer.serialize_bytes(bytes.as_slice())
         } else {
-            serializer.serialize_str(&self.text)
+            serializer.serialize_str(self.text.as_str())
         }
     }
 }
@@ -552,6 +556,157 @@ impl<'de> Deserialize<'de> for Mldsa65Verify {
                     bytes: Some(bytes),
                 })
             }
+        }
+    }
+}
+
+/// A credential string that wipes its allocation on drop.
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
+pub struct SecretString(String);
+
+impl SecretString {
+    #[must_use]
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    /// Explicitly expose the credential; callers must not log it.
+    #[must_use]
+    pub fn exposed(&self) -> &str {
+        &self.0
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.0.zeroize();
+        self.0.clear();
+    }
+}
+
+impl Drop for SecretString {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl fmt::Debug for SecretString {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretString(<redacted>)")
+    }
+}
+
+impl From<String> for SecretString {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&str> for SecretString {
+    fn from(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+}
+
+impl PartialEq<str> for SecretString {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<&str> for SecretString {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl Serialize for SecretString {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            serializer.serialize_str(&self.0)
+        } else {
+            serializer.serialize_bytes(self.0.as_bytes())
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretString {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match deserialize_string_or_bytes(d)? {
+            TextOrBytes::Text(text) => Ok(Self(text.to_string())),
+            TextOrBytes::Bytes(bytes) => String::from_utf8(bytes)
+                .map(Self)
+                .map_err(|_| de::Error::custom("secret string bytes are not UTF-8")),
+        }
+    }
+}
+
+/// A credential byte buffer that wipes its allocation on drop.
+#[derive(Clone, PartialEq, Eq, Hash, Default)]
+pub struct SecretBytes(Vec<u8>);
+
+impl SecretBytes {
+    #[must_use]
+    pub const fn new(value: Vec<u8>) -> Self {
+        Self(value)
+    }
+
+    /// Explicitly expose the credential; callers must not log it.
+    #[must_use]
+    pub fn exposed(&self) -> &[u8] {
+        &self.0
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl Drop for SecretBytes {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+impl fmt::Debug for SecretBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretBytes(<redacted>)")
+    }
+}
+
+impl From<Vec<u8>> for SecretBytes {
+    fn from(value: Vec<u8>) -> Self {
+        Self(value)
+    }
+}
+
+impl From<&[u8]> for SecretBytes {
+    fn from(value: &[u8]) -> Self {
+        Self(value.to_vec())
+    }
+}
+
+impl Serialize for SecretBytes {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            serializer.serialize_str(&encode_std(&self.0))
+        } else {
+            serializer.serialize_bytes(&self.0)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SecretBytes {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match deserialize_string_or_bytes(d)? {
+            TextOrBytes::Text(text) => decode_b64(&text)
+                .map(Self)
+                .ok_or_else(|| de::Error::custom("secret bytes are not base64")),
+            TextOrBytes::Bytes(bytes) => Ok(Self(bytes)),
         }
     }
 }
@@ -701,6 +856,13 @@ impl UuidText {
     }
 }
 
+impl Drop for UuidText {
+    fn drop(&mut self) {
+        self.text = TinyText::from("");
+        self.uuid = None;
+    }
+}
+
 impl Deref for UuidText {
     type Target = str;
     fn deref(&self) -> &Self::Target {
@@ -710,7 +872,7 @@ impl Deref for UuidText {
 
 impl fmt::Display for UuidText {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.text)
+        f.write_str(self.text.as_str())
     }
 }
 
@@ -759,11 +921,11 @@ impl From<Uuid> for UuidText {
 impl Serialize for UuidText {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if serializer.is_human_readable() {
-            serializer.serialize_str(&self.text)
+            serializer.serialize_str(self.text.as_str())
         } else if let Some(uuid) = self.uuid {
             serializer.serialize_bytes(uuid.as_bytes())
         } else {
-            serializer.serialize_str(&self.text)
+            serializer.serialize_str(self.text.as_str())
         }
     }
 }
@@ -869,6 +1031,33 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<WireguardKey>(&format!("\"{hex}\"")).expect("json hex"),
             WireguardKey::parse(&hex)
+        );
+    }
+
+    #[test]
+    fn secret_wrappers_redact_clear_and_round_trip() {
+        let mut secret = SecretString::new("hunter2");
+        assert_eq!(format!("{secret:?}"), "SecretString(<redacted>)");
+        assert_eq!(secret.exposed(), "hunter2");
+        let json = serde_json::to_string(&secret).expect("json");
+        assert_eq!(
+            serde_json::from_str::<SecretString>(&json)
+                .expect("decode")
+                .exposed(),
+            "hunter2"
+        );
+        secret.clear();
+        assert!(secret.is_empty());
+
+        let bytes = SecretBytes::new(vec![1, 2, 3]);
+        assert_eq!(format!("{bytes:?}"), "SecretBytes(<redacted>)");
+        assert_eq!(bytes.exposed(), &[1, 2, 3]);
+        let encoded = rmp_serde::to_vec_named(&bytes).expect("rmp");
+        assert_eq!(
+            rmp_serde::from_slice::<SecretBytes>(&encoded)
+                .expect("decode")
+                .exposed(),
+            &[1, 2, 3]
         );
     }
 

@@ -47,7 +47,7 @@ fn wrap_encryption(stream: BoxStream, cfg: &TrojanConfig) -> Result<BoxStream, N
             method.as_str()
         )));
     };
-    wrap_bare(stream, ss_method, password)
+    wrap_bare(stream, ss_method, password.exposed())
 }
 
 /// TCP command byte (`protocol.go` `commandTCP`).
@@ -111,7 +111,7 @@ pub async fn connect(
     cfg: &TrojanConfig,
 ) -> Result<BoxStream, NativeError> {
     let stream = wrap_encryption(stream, cfg)?;
-    let request = encode_request(&auth_key(&cfg.password), &ctx.target)?;
+    let request = encode_request(&auth_key(cfg.password.exposed()), &ctx.target)?;
     // The header leaves with the first payload instead of as its own small
     // record; see `first_flight`.
     Ok(Box::new(HeaderFirst::new(stream, request)))
@@ -558,7 +558,7 @@ pub async fn connect_udp(
     stream: BoxStream,
     cfg: &TrojanConfig,
 ) -> Result<PacketConn<BoxStream>, NativeError> {
-    let request = encode_udp_request(&auth_key(&cfg.password), &ctx.target)?;
+    let request = encode_udp_request(&auth_key(cfg.password.exposed()), &ctx.target)?;
     let timeout = timeouts::PROTOCOL;
     let mut stream = wrap_encryption(stream, cfg)?;
     tokio::time::timeout(timeout, stream.write_all(&request))

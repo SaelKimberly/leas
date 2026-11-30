@@ -34,6 +34,7 @@
 //! - mihomo: `adapter/outbound/hysteria.go`
 //! - v2rayN: `HysteriaFmt.cs`
 
+use super::canonical::SecretString;
 use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
@@ -66,7 +67,7 @@ use crate::proto_spec::common::{clash_tls_to_security, clash_to_endpoint, host_k
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(rename_all = "snake_case")]
 pub struct Hysteria1Config {
-    pub auth: Option<String>,
+    pub auth: Option<SecretString>,
     pub protocol: Option<TinyText>,
     pub obfs: Option<TinyText>,
     pub up_mbps: Option<u32>,
@@ -154,7 +155,7 @@ impl Hysteria1Config {
         let remarks = utils::decode_fragment(raw)?;
 
         let config = Self {
-            auth,
+            auth: auth.map(Into::into),
             protocol,
             obfs,
             up_mbps,
@@ -183,7 +184,13 @@ impl Hysteria1Config {
 
         let mut base = self.auth.as_ref().map_or_else(
             || format!("hysteria://{hostport}"),
-            |a| format!("hysteria://{}@{}", urlencoding::encode(a), hostport),
+            |a| {
+                format!(
+                    "hysteria://{}@{}",
+                    urlencoding::encode(a.exposed()),
+                    hostport
+                )
+            },
         );
 
         let query_string = {
@@ -242,7 +249,11 @@ impl Hysteria1Config {
             name,
             server: endpoint.host.clone(),
             port: endpoint.port,
-            auth_str: self.auth.clone().unwrap_or_default(),
+            auth_str: self
+                .auth
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed)
+                .map_or_else(String::new, str::to_owned),
             ports: None,
             obfs: self.obfs.as_ref().map(std::string::ToString::to_string),
             protocol: self.protocol.as_ref().map(std::string::ToString::to_string),
@@ -262,7 +273,7 @@ impl Hysteria1Config {
                 let config = Self {
                     auth: match c.auth_str.as_str() {
                         "" => None,
-                        s => Some(s.to_string()),
+                        s => Some(s.into()),
                     },
                     protocol: c.protocol.clone().map(TinyText::from),
                     obfs: c.obfs.clone().map(TinyText::from),
@@ -409,7 +420,12 @@ impl ProtoIdentity for Hysteria1Config {
         w.present_str(ID_OBFS, self.obfs.as_deref());
         w.opt_u64(ID_UP_MBPS, self.up_mbps.map(u64::from), 100);
         w.opt_u64(ID_DOWN_MBPS, self.down_mbps.map(u64::from), 100);
-        w.cred("auth", self.auth.as_deref().unwrap_or(""));
+        w.cred(
+            "auth",
+            self.auth
+                .as_ref()
+                .map_or("", crate::proto_spec::canonical::SecretString::exposed),
+        );
     }
 }
 
@@ -451,7 +467,12 @@ impl Hysteria1Config {
             "up_mbps": self.up_mbps.unwrap_or(100),
             "down_mbps": self.down_mbps.unwrap_or(100),
         });
-        if let Some(auth) = self.auth.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(auth) = self
+            .auth
+            .as_ref()
+            .map(crate::proto_spec::canonical::SecretString::exposed)
+            .filter(|s| !s.is_empty())
+        {
             out["auth_str"] = json!(auth);
         }
         if let Some(obfs) = &self.obfs {
@@ -543,7 +564,12 @@ mod tests {
         assert_eq!(parsed.endpoints[0].host, "server.example.com");
         assert_eq!(parsed.endpoints[0].port, 8443);
         let cfg = config(parsed);
-        assert_eq!(cfg.auth.as_deref(), Some("auth123"));
+        assert_eq!(
+            cfg.auth
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed),
+            Some("auth123")
+        );
         assert_eq!(cfg.protocol.as_deref(), Some("faketcp"));
         assert_eq!(cfg.up_mbps, Some(50));
         assert!(cfg.down_mbps.is_none());
@@ -646,7 +672,12 @@ mod tests {
             ProtocolConfig::Hysteria1(c) => c,
             other => panic!("expected Hysteria1Config, got {other:?}"),
         };
-        assert_eq!(cfg.auth.as_deref(), Some("auth123"));
+        assert_eq!(
+            cfg.auth
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed),
+            Some("auth123")
+        );
         assert_eq!(cfg.up_mbps, Some(200));
         assert_eq!(cfg.security.insecure(), Some(true));
         assert_eq!(cfg.security.sni(), Some("real.example.com"));

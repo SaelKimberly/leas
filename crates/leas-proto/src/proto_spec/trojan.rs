@@ -36,6 +36,7 @@
 //! - sing-box: `option/trojan.go`
 //! - subconverter: `subparser.cpp` `explodeTrojan()`
 
+use super::canonical::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -73,7 +74,7 @@ use crate::proto_spec::common::{
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(rename_all = "snake_case")]
 pub struct TrojanConfig {
-    pub password: String,
+    pub password: SecretString,
     #[serde(default, skip_serializing_if = "SecurityConfig::is_empty")]
     pub security: SecurityConfig,
     pub transport: TransportConfig,
@@ -96,7 +97,7 @@ pub struct TrojanConfig {
 pub enum TrojanEncryption {
     Ss {
         method: TrojanSsMethod,
-        password: String,
+        password: SecretString,
     },
 }
 
@@ -177,7 +178,7 @@ fn parse_trojan_encryption(
     }
     Ok(Some(TrojanEncryption::Ss {
         method,
-        password: password.to_string(),
+        password: password.into(),
     }))
 }
 
@@ -302,7 +303,7 @@ impl TrojanConfig {
         };
 
         let config = Self {
-            password: username.to_string(),
+            password: username.into(),
             transport,
             security,
             encryption,
@@ -426,7 +427,7 @@ impl TrojanConfig {
                 parts.push(format!("path={}", urlencoding::encode(path)));
             }
             if let Some(TrojanEncryption::Ss { method, password }) = &self.encryption {
-                let value = format!("ss;{}:{password}", method.as_str());
+                let value = format!("ss;{}:{}", method.as_str(), password.exposed());
                 parts.push(format!("encryption={}", urlencoding::encode(&value)));
             }
             if parts.is_empty() {
@@ -448,9 +449,9 @@ impl TrojanConfig {
         } else {
             "trojan"
         };
+        let password = self.password.exposed();
         Ok(format!(
             "{scheme}://{password}@{hostport}{query_string}{fragment}",
-            password = self.password,
         ))
     }
 }
@@ -477,7 +478,7 @@ impl TrojanConfig {
             name,
             server,
             port: endpoint.port,
-            password: self.password.clone(),
+            password: self.password.exposed().to_owned(),
             udp: None,
             tfo: None,
             flow: None,
@@ -536,7 +537,7 @@ impl TrojanConfig {
                     _ => None,
                 };
                 let config = Self {
-                    password: c.password.clone(),
+                    password: c.password.as_str().into(),
                     security,
                     transport,
                     // Clash has no trojan-go encryption field; the layer is not
@@ -664,9 +665,9 @@ impl ProtoIdentity for TrojanConfig {
         super::common::write_transport(w, &self.transport);
         if let Some(TrojanEncryption::Ss { method, password }) = &self.encryption {
             w.nonempty_str(ID_SS_METHOD, Some(method.as_str()));
-            w.cred("trojan_ss_password", password);
+            w.cred("trojan_ss_password", password.exposed());
         }
-        w.cred("password", &self.password);
+        w.cred("password", self.password.exposed());
     }
 }
 

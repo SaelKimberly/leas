@@ -26,6 +26,7 @@
 //! - Xray-core: `proxy/http/config.proto`
 //! - subconverter: `subparser.cpp` `explodeHTTP()`
 
+use super::canonical::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -60,7 +61,7 @@ use crate::proto_spec::common::{
 #[serde(rename_all = "snake_case")]
 pub struct HttpClientConfig {
     pub username: Option<String>,
-    pub password: Option<String>,
+    pub password: Option<SecretString>,
     #[serde(default, skip_serializing_if = "SecurityConfig::is_empty")]
     pub security: SecurityConfig,
     pub remarks: Option<TinyText>,
@@ -142,7 +143,7 @@ impl HttpClientConfig {
 
         let config = Self {
             username,
-            password,
+            password: password.map(Into::into),
             security,
             remarks,
         };
@@ -166,7 +167,7 @@ impl HttpClientConfig {
         };
 
         let auth = match (&self.username, &self.password) {
-            (Some(u), Some(p)) => format!("{u}:{p}@"),
+            (Some(u), Some(p)) => format!("{u}:{}@", p.exposed()),
             (Some(u), None) => format!("{u}@"),
             _ => String::new(),
         };
@@ -221,7 +222,11 @@ impl HttpClientConfig {
             server: endpoint.host.clone(),
             port: endpoint.port,
             username: self.username.clone(),
-            password: self.password.clone(),
+            password: self
+                .password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed)
+                .map(str::to_owned),
             tls,
             servername,
             skip_cert_verify,
@@ -236,7 +241,7 @@ impl HttpClientConfig {
             ClashProxy::Http(c) => {
                 let config = Self {
                     username: c.username.clone(),
-                    password: c.password.clone(),
+                    password: c.password.as_ref().map(|p| p.as_str().into()),
                     security: clash_tls_to_security(
                         c.tls,
                         c.servername.as_deref(),
@@ -365,7 +370,12 @@ impl ProtoIdentity for HttpClientConfig {
         // Endpoint (host/port) intentionally absent from the identity — it
         // lives on the ParsedProto boundary, never in the config payload (T5).
         w.cred("username", self.username.as_deref().unwrap_or(""));
-        w.cred("password", self.password.as_deref().unwrap_or(""));
+        w.cred(
+            "password",
+            self.password
+                .as_ref()
+                .map_or("", crate::proto_spec::canonical::SecretString::exposed),
+        );
     }
 }
 
@@ -520,7 +530,12 @@ mod tests {
         assert_eq!(parsed.protocol.proto_kind, ProtocolKind::Http);
         let cfg = config(parsed);
         assert_eq!(cfg.username.as_deref(), Some("user"));
-        assert_eq!(cfg.password.as_deref(), Some("pass"));
+        assert_eq!(
+            cfg.password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed),
+            Some("pass")
+        );
         assert_no_top_level_host_port(&cfg);
     }
 
@@ -638,7 +653,12 @@ mod tests {
             other => panic!("expected HttpClientConfig, got {other:?}"),
         };
         assert_eq!(cfg.username.as_deref(), Some("user"));
-        assert_eq!(cfg.password.as_deref(), Some("pass"));
+        assert_eq!(
+            cfg.password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed),
+            Some("pass")
+        );
         // Explicit Clash servername stays in the config (host-free mandate).
         assert_eq!(cfg.security.sni(), Some("cdn.example.com"));
         assert_no_top_level_host_port(cfg);

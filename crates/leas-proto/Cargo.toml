@@ -36,6 +36,7 @@ thiserror = { workspace = true }
 # ============ Text / Search / Hash ============
 rapidhash.workspace = true
 uuid = { workspace = true, features = ["v5"] }
+zeroize.workspace = true
 
 # ============ TLS ============
 rustls = { workspace = true, features = ["std", "tls12"] }

@@ -52,6 +52,7 @@
 //! - Hysteria2: `app/cmd/client.go` `parseURI()`, `app/internal/url/url.go`
 //! - sing-box: `protocol/hysteria2/outbound.go`, `option/hysteria2.go`
 
+use super::canonical::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -84,11 +85,11 @@ use crate::proto_spec::common::{clash_tls_to_security, clash_to_endpoint, host_k
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[serde(rename_all = "snake_case")]
 pub struct Hysteria2Config {
-    pub auth: String,
+    pub auth: SecretString,
     #[serde(default, skip_serializing_if = "SecurityConfig::is_empty")]
     pub security: SecurityConfig,
     pub obfs: Option<TinyText>,
-    pub obfs_password: Option<TinyText>,
+    pub obfs_password: Option<SecretString>,
     /// Gecko only: minimum on-wire datagram size (`geckoDefaultMinPacket`
     /// 512). Absent, zero or an invalid pair normalizes to the defaults.
     pub obfs_min_packet_size: Option<u16>,
@@ -192,7 +193,10 @@ impl Hysteria2Config {
             "salamander" | "gecko" => {}
             _ => return Err(ObfsShapeError::UnknownType),
         }
-        let psk = self.obfs_password.as_deref().unwrap_or("");
+        let psk = self
+            .obfs_password
+            .as_ref()
+            .map_or("", crate::proto_spec::canonical::SecretString::exposed);
         if psk.is_empty() {
             return Err(ObfsShapeError::MissingPassword);
         }
@@ -256,7 +260,7 @@ impl Hysteria2Config {
         // obfs: obfuscation type (e.g., "salamander", "gecko")
         let obfs = utils::query_get(&query, "obfs").map(TinyText::from);
         // obfs-password: pre-shared key for the obfuscator
-        let obfs_password = utils::query_get(&query, "obfs-password").map(TinyText::from);
+        let obfs_password = utils::query_get(&query, "obfs-password").map(Into::into);
         // Gecko's unofficial link params (v2rayN's dialect). They matter only
         // for gecko; a salamander row that carries them stays salamander and
         // keeps them out of the typed config (and so out of identity/export).
@@ -295,7 +299,7 @@ impl Hysteria2Config {
         let remarks = utils::decode_fragment(raw)?;
 
         let config = Self {
-            auth: auth.to_string(),
+            auth: auth.into(),
             security,
             obfs,
             obfs_password,
@@ -355,7 +359,10 @@ impl Hysteria2Config {
                 parts.push(format!("obfs={}", urlencoding::encode(v)));
             }
             if let Some(v) = &self.obfs_password {
-                parts.push(format!("obfs-password={}", urlencoding::encode(v)));
+                parts.push(format!(
+                    "obfs-password={}",
+                    urlencoding::encode(v.exposed())
+                ));
             }
             if self.obfs.as_deref() == Some("gecko") {
                 let (min, max) = self.gecko_sizes();
@@ -392,9 +399,9 @@ impl Hysteria2Config {
             .as_ref()
             .map_or_default(|f| format!("#{}", urlencoding::encode(f)));
 
+        let auth = self.auth.exposed();
         Ok(format!(
             "hysteria2://{auth}@{hostport}{query_string}{fragment}",
-            auth = self.auth,
         ))
     }
 }
@@ -412,7 +419,7 @@ impl Hysteria2Config {
             name,
             server: endpoint.host.clone(),
             port: endpoint.port,
-            password: self.auth.clone(),
+            password: self.auth.exposed().to_owned(),
             ports: None,
             hop_interval: self.hop_interval,
             up: self.up.as_ref().and_then(|v| v.parse().ok()),
@@ -421,7 +428,8 @@ impl Hysteria2Config {
             obfs_password: self
                 .obfs_password
                 .as_ref()
-                .map(std::string::ToString::to_string),
+                .map(crate::proto_spec::canonical::SecretString::exposed)
+                .map(str::to_owned),
             obfs_min_packet_size: (self.obfs.as_deref() == Some("gecko"))
                 .then(|| self.gecko_sizes().0)
                 .filter(|min| *min != GECKO_DEFAULT_MIN_PACKET_SIZE),
@@ -440,12 +448,12 @@ impl Hysteria2Config {
         match proxy {
             ClashProxy::Hysteria2(c) => {
                 let config = Self {
-                    auth: c.password.clone(),
+                    auth: c.password.as_str().into(),
                     hop_interval: c.hop_interval,
                     up: c.up.clone().map(TinyText::from),
                     down: c.down.clone().map(TinyText::from),
                     obfs: c.obfs.clone().map(TinyText::from),
-                    obfs_password: c.obfs_password.clone().map(TinyText::from),
+                    obfs_password: c.obfs_password.as_ref().map(|p| p.as_str().into()),
                     obfs_min_packet_size: c.obfs_min_packet_size,
                     obfs_max_packet_size: c.obfs_max_packet_size,
                     security: clash_tls_to_security(
@@ -614,8 +622,13 @@ impl ProtoIdentity for Hysteria2Config {
         }
         w.opt_u64(ID_UP_MBPS, self.up.as_deref().map(bandwidth_mbps), 100);
         w.opt_u64(ID_DOWN_MBPS, self.down.as_deref().map(bandwidth_mbps), 100);
-        w.cred("auth", &self.auth);
-        w.cred("obfs_password", self.obfs_password.as_deref().unwrap_or(""));
+        w.cred("auth", self.auth.exposed());
+        w.cred(
+            "obfs_password",
+            self.obfs_password
+                .as_ref()
+                .map_or("", crate::proto_spec::canonical::SecretString::exposed),
+        );
     }
 }
 
@@ -831,7 +844,12 @@ mod tests {
         let parsed = parse(url);
         let cfg = config(parsed);
         assert_eq!(cfg.obfs.as_deref(), Some("salamander"));
-        assert_eq!(cfg.obfs_password.as_deref(), Some("password123"));
+        assert_eq!(
+            cfg.obfs_password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed),
+            Some("password123")
+        );
         assert_eq!(cfg.security.insecure(), Some(true));
         assert_eq!(cfg.security.sni(), Some("jnir.pichondan.com"));
         assert_eq!(cfg.up.as_deref(), Some("50mbps"));
@@ -1335,7 +1353,12 @@ mod tests {
         let parsed = Hysteria2Config::try_from_clash_proto(&proxy).expect("import");
         let cfg = config(parsed);
         assert_eq!(cfg.obfs.as_deref(), Some("gecko"));
-        assert_eq!(cfg.obfs_password.as_deref(), Some("gecko-secret"));
+        assert_eq!(
+            cfg.obfs_password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed),
+            Some("gecko-secret")
+        );
         assert_eq!(cfg.obfs_min_packet_size, Some(600));
         assert_eq!(cfg.obfs_max_packet_size, Some(1300));
         assert_eq!(cfg.security.insecure(), Some(true));

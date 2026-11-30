@@ -31,6 +31,7 @@
 //! - mihomo: `adapter/outbound/socks5.go` — `Socks5Option`
 //! - Xray-core: `proxy/socks/config.proto`
 
+use super::canonical::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -64,7 +65,7 @@ use crate::proto_spec::common::{
 #[serde(rename_all = "snake_case")]
 pub struct Socks5Config {
     pub username: Option<String>,
-    pub password: Option<String>,
+    pub password: Option<SecretString>,
     #[serde(default, skip_serializing_if = "SecurityConfig::is_empty")]
     pub security: SecurityConfig,
     pub remarks: Option<TinyText>,
@@ -127,7 +128,7 @@ impl Socks5Config {
 
         let config = Self {
             username,
-            password,
+            password: password.map(Into::into),
             security: SecurityConfig::default(),
             remarks,
         };
@@ -151,7 +152,7 @@ impl Socks5Config {
         };
 
         let auth = match (&self.username, &self.password) {
-            (Some(u), Some(p)) => format!("{u}:{p}@"),
+            (Some(u), Some(p)) => format!("{u}:{}@", p.exposed()),
             (Some(u), None) => format!("{u}@"),
             _ => String::new(),
         };
@@ -179,7 +180,11 @@ impl Socks5Config {
             server: endpoint.host.clone(),
             port: endpoint.port,
             username: self.username.clone(),
-            password: self.password.clone(),
+            password: self
+                .password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed)
+                .map(str::to_owned),
             tls,
             servername,
             skip_cert_verify,
@@ -194,7 +199,7 @@ impl Socks5Config {
             ClashProxy::Socks5(c) => {
                 let config = Self {
                     username: c.username.clone(),
-                    password: c.password.clone(),
+                    password: c.password.as_ref().map(|p| p.as_str().into()),
                     security: clash_tls_to_security(
                         c.tls,
                         c.servername.as_deref(),
@@ -315,7 +320,12 @@ impl ProtoIdentity for Socks5Config {
         // Endpoint (host/port) intentionally absent from the identity — it
         // lives on the ParsedProto boundary, never in the config payload (T5).
         w.cred("username", self.username.as_deref().unwrap_or(""));
-        w.cred("password", self.password.as_deref().unwrap_or(""));
+        w.cred(
+            "password",
+            self.password
+                .as_ref()
+                .map_or("", crate::proto_spec::canonical::SecretString::exposed),
+        );
     }
 }
 
@@ -465,7 +475,12 @@ mod tests {
         assert_eq!(parsed.protocol.proto_kind, ProtocolKind::Socks);
         let cfg = config(parsed);
         assert_eq!(cfg.username.as_deref(), Some("user"));
-        assert_eq!(cfg.password.as_deref(), Some("pass"));
+        assert_eq!(
+            cfg.password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed),
+            Some("pass")
+        );
         assert_no_top_level_host_port(&cfg);
     }
 
@@ -571,7 +586,12 @@ mod tests {
             other => panic!("expected Socks5Config, got {other:?}"),
         };
         assert_eq!(cfg.username.as_deref(), Some("user"));
-        assert_eq!(cfg.password.as_deref(), Some("pass"));
+        assert_eq!(
+            cfg.password
+                .as_ref()
+                .map(crate::proto_spec::canonical::SecretString::exposed),
+            Some("pass")
+        );
         assert_no_top_level_host_port(cfg);
         let out = cfg.to_clash_proto(&parsed.endpoints[0]).expect("to clash");
         match (out, proxy) {

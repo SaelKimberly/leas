@@ -80,7 +80,8 @@ impl Client {
         let password = match &ctx.params.protocol {
             ProtocolConfig::AnyTls(cfg) => cfg
                 .password
-                .as_deref()
+                .as_ref()
+                .map(leas_proto::proto_spec::canonical::SecretString::exposed)
                 .filter(|password| !password.is_empty())
                 .ok_or_else(|| NativeError::Config("anytls: missing password".into()))?,
             other => {

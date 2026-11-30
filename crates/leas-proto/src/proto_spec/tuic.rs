@@ -31,6 +31,7 @@
 //! - v2rayN: `TuicFmt.cs`, `BaseFmt.cs`
 //! - sing-box: `option/tuic.go`
 
+use super::canonical::SecretString;
 use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
@@ -67,7 +68,7 @@ use crate::proto_spec::common::{
 #[serde(rename_all = "snake_case")]
 pub struct TuicConfig {
     pub uuid: UuidText,
-    pub password: String,
+    pub password: SecretString,
     pub congestion_control: Option<TinyText>,
     pub udp_relay_mode: Option<TinyText>,
     #[serde(default, skip_serializing_if = "SecurityConfig::is_empty")]
@@ -144,7 +145,7 @@ impl TuicConfig {
 
         let config = Self {
             uuid: UuidText::from_uuid(parsed_uuid),
-            password: password.to_string(),
+            password: password.into(),
             congestion_control,
             udp_relay_mode,
             security,
@@ -169,7 +170,12 @@ impl TuicConfig {
             format!("{endpoint_host}:{}", endpoint.port)
         };
 
-        let mut base = format!("tuic://{}:{}@{}", self.uuid, self.password, hostport);
+        let mut base = format!(
+            "tuic://{}:{}@{}",
+            self.uuid,
+            self.password.exposed(),
+            hostport
+        );
 
         let query_string = {
             let mut parts: Vec<String> = Vec::new();
@@ -223,7 +229,7 @@ impl TuicConfig {
         let token = if self.password.is_empty() {
             self.uuid.to_string()
         } else {
-            format!("{}:{}", self.uuid, self.password)
+            format!("{}:{}", self.uuid, self.password.exposed())
         };
         Ok(ClashProxy::Tuic(ClashTuic {
             name,
@@ -260,7 +266,7 @@ impl TuicConfig {
                 };
                 let config = Self {
                     uuid: UuidText::from(uuid),
-                    password,
+                    password: password.into(),
                     congestion_control: c.congestion_controller.clone().map(TinyText::from),
                     udp_relay_mode: c.udp_relay_mode.clone().map(TinyText::from),
                     security: clash_tls_to_security(
@@ -411,7 +417,7 @@ impl ProtoIdentity for TuicConfig {
             Some(uuid) => w.cred_bytes("uuid", uuid.as_bytes()),
             None => w.cred("uuid", self.uuid.as_str()),
         }
-        w.cred("password", &self.password);
+        w.cred("password", self.password.exposed());
     }
 }
 

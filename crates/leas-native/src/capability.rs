@@ -418,7 +418,7 @@ fn trojan_reason(cfg: &TrojanConfig) -> Option<&'static str> {
 /// `AnyTLS` row: the password is the only credential, and the carrier is
 /// certificate TLS — there is no transport to upgrade and no REALITY mode.
 fn anytls_reason(cfg: &AnyTlsConfig) -> Option<&'static str> {
-    if cfg.password.as_deref().is_none_or(str::is_empty) {
+    if cfg.password.as_ref().is_none_or(|p| p.exposed().is_empty()) {
         return Some("anytls: missing password");
     }
     if matches!(cfg.security.tls, Some(TlsConfig::Reality(_))) {
@@ -549,14 +549,14 @@ fn ss_reason(kind: ProtocolKind, cfg: &SsConfig) -> Option<Cow<'static, str>> {
     // and xray/sing-box both refuse a list, so the row is irreparable rather
     // than a malformed key.
     if method.family() == SsFamily::Blake3_2022
-        && cfg.password.contains(':')
+        && cfg.password.exposed().contains(':')
         && method.aead() == SsAead::ChaCha20Poly1305
     {
         return Some(Cow::Borrowed(
             "shadowsocks 2022 multi-user PSK list is not supported for chacha20-poly1305",
         ));
     }
-    if password_chain(method, &cfg.password).is_err() {
+    if password_chain(method, cfg.password.exposed()).is_err() {
         return Some(Cow::Borrowed("shadowsocks 2022 password key is malformed"));
     }
     None
@@ -960,7 +960,7 @@ mod tests {
             Some("anytls: missing password")
         );
         let mut empty = anytls_cfg();
-        empty.password = Some(String::new());
+        empty.password = Some(String::new().into());
         assert_eq!(
             support_reason(ProtocolKind::AnyTls, &ProtocolConfig::AnyTls(empty)).as_deref(),
             Some("anytls: missing password")
@@ -1593,7 +1593,7 @@ mod tests {
         let mut cfg = hysteria2_cfg();
         cfg.security = tls_fp("ios");
         cfg.obfs = Some(TinyText::from("salamander"));
-        cfg.obfs_password = Some(TinyText::from("obfs-shared-secret"));
+        cfg.obfs_password = Some("obfs-shared-secret".into());
         cfg.up = Some(TinyText::from("100 mbps"));
         cfg.down = Some(TinyText::from("200 mbps"));
         cfg.hop_interval = Some(30);
@@ -1608,7 +1608,7 @@ mod tests {
     fn hysteria2_obfs_shape_gates() {
         let mut cfg = hysteria2_cfg();
         cfg.obfs = Some(TinyText::from("gecko"));
-        cfg.obfs_password = Some(TinyText::from("gecko-secret"));
+        cfg.obfs_password = Some("gecko-secret".into());
         assert!(supported(
             ProtocolKind::Hysteria2,
             &ProtocolConfig::Hysteria2(cfg.clone())

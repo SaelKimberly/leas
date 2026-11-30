@@ -31,10 +31,10 @@ pub enum CodecError {
 
 /// Encode a config as `FORMAT || rmp(to_vec_named)`.
 pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, CodecError> {
-    let mut buf = Vec::with_capacity(256);
+    let mut buf = zeroize::Zeroizing::new(Vec::with_capacity(256));
     buf.push(FORMAT);
-    rmp_serde::encode::write_named(&mut buf, value)?;
-    Ok(buf)
+    rmp_serde::encode::write_named(&mut *buf, value)?;
+    Ok(buf.to_vec())
 }
 
 /// Decode a versioned blob.

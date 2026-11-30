@@ -180,7 +180,7 @@ pub(super) async fn dial(
     )
     .await?;
 
-    let auth = match runtime_auth(&conn, &endpoint, &cfg.auth, cc_rx_bps(cfg)).await {
+    let auth = match runtime_auth(&conn, &endpoint, cfg.auth.exposed(), cc_rx_bps(cfg)).await {
         Ok(auth) => auth,
         Err(error) => {
             // The h3 driver task spawned inside `runtime_auth` holds the

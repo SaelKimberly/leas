@@ -537,7 +537,7 @@ pub async fn connect_to(
             cfg.method
         )));
     }
-    let key = password_key(method, &cfg.password)?;
+    let key = password_key(method, cfg.password.exposed())?;
     let mut salt = Zeroizing::new(vec![0u8; method.aead().salt_len()]);
     crate::rand::fill_nonsecret(&mut salt);
     let first = encode_addr_port_last(target)?;
@@ -1006,7 +1006,7 @@ mod tests {
     fn ss_config(method: &str, password: &str) -> SsConfig {
         SsConfig {
             method: method.into(),
-            password: password.to_owned(),
+            password: password.into(),
             security: SecurityConfig::default(),
             remarks: None,
             plugin: None,
@@ -1033,7 +1033,7 @@ mod tests {
         let cfg = ss_config("aes-128-gcm", "hunter2");
         let target = TargetAddr::new(Host::Domain("example.com".into()), 443);
         let ctx = ctx_for(cfg.clone(), target.clone());
-        let key = password_key(method, &cfg.password).unwrap();
+        let key = password_key(method, cfg.password.exposed()).unwrap();
         let (client, mut server) = duplex(64 * 1024);
         let mut tunnel = connect(&ctx, Box::new(client), &cfg, method).await.unwrap();
         assert_send_static(&tunnel);

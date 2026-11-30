@@ -1210,7 +1210,7 @@ pub async fn connect_udp(
             plugin.name
         )));
     }
-    let keys = Arc::new(password_chain(method, &cfg.password)?);
+    let keys = Arc::new(password_chain(method, cfg.password.exposed())?);
     let key = Arc::new(
         keys.last()
             .expect("the PSK chain always has at least one key")
@@ -1692,7 +1692,7 @@ mod tests {
         let mut tunnel = connect_udp(&ctx, method, &cfg).await.unwrap();
         // The echo side uses the codec primitives, not the tunnel, so both
         // the send and the receive path cross a real UDP datagram.
-        let key = password_key(method, &cfg.password).unwrap();
+        let key = password_key(method, cfg.password.exposed()).unwrap();
 
         let echo = tokio::spawn(classic_echo(server, key, method));
         tunnel.send(None, b"query").await.unwrap();
@@ -1828,7 +1828,7 @@ mod tests {
         let tunnel = connect_udp(&ctx, method, &cfg).await.unwrap();
         assert_send_static(&tunnel);
         let (mut reader, mut writer) = tunnel.split().unwrap();
-        let key = password_key(method, &cfg.password).unwrap();
+        let key = password_key(method, cfg.password.exposed()).unwrap();
 
         let echo = tokio::spawn(classic_echo(server, key, method));
         writer.send(None, b"query").await.unwrap();
@@ -1851,7 +1851,7 @@ mod tests {
         let server_addr = server.local_addr().unwrap();
         let ctx = ctx_for(&cfg, server_addr, target);
         let mut tunnel = connect_udp(&ctx, method, &cfg).await.unwrap();
-        let key = password_key(method, &cfg.password).unwrap();
+        let key = password_key(method, cfg.password.exposed()).unwrap();
 
         let echo = tokio::spawn(async move {
             let mut buf = vec![0u8; MAX_DATAGRAM];

@@ -3391,6 +3391,7 @@ dependencies = [
  "tracing",
  "turso 0.9.0-pre.6",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -3732,6 +3733,7 @@ dependencies = [
  "url",
  "urlencoding",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

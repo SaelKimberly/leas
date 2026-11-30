@@ -209,7 +209,12 @@ impl MuxKey {
             ),
             ProtocolConfig::Ss(cfg) => (
                 "ss",
-                format!("{}|{:?}|cipher:{}", cfg.password, cfg.plugin, cfg.method),
+                format!(
+                    "{}|{:?}|cipher:{}",
+                    cfg.password.exposed(),
+                    cfg.plugin,
+                    cfg.method
+                ),
                 String::new(),
                 format!("{:?}", cfg.security),
                 None,

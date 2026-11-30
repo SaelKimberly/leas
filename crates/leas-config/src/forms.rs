@@ -1901,7 +1901,7 @@ fn trojan_from_form(
         opts.ech = opt_text(ps.get("ech.config"));
     }
     Ok(TrojanConfig {
-        password,
+        password: password.into(),
         security: SecurityConfig {
             tls: Some(TlsConfig::Tls(opts)),
             enc: None,
@@ -1932,7 +1932,7 @@ fn ss_from_form(
         .then(|| PluginSpec::from_parts(plugin_name.as_deref(), &plugin_opts));
     Ok(SsConfig {
         method: TinyText::from(method),
-        password,
+        password: password.into(),
         security: SecurityConfig::default(),
         remarks: None,
         plugin,
@@ -1948,7 +1948,7 @@ fn socks_from_form(
     Ok(Socks5Config {
         username: opt_string(ps.get("username")),
         // The form's `password` routes to the top-level `user_id`.
-        password: opt_str(user_id),
+        password: opt_str(user_id).map(Into::into),
         security: SecurityConfig::default(),
         remarks: None,
     })
@@ -1970,7 +1970,7 @@ fn http_from_form(
     };
     Ok(HttpClientConfig {
         username: opt_string(ps.get("username")),
-        password: opt_str(user_id),
+        password: opt_str(user_id).map(Into::into),
         security,
         remarks: None,
     })
@@ -1996,7 +1996,7 @@ fn tuic_from_form(
     let uuid = req_string("tuic", "uuid", user_id)?;
     Ok(TuicConfig {
         uuid: uuid.into(),
-        password: opt_string(ps.get("password")).unwrap_or_default(),
+        password: opt_string(ps.get("password")).unwrap_or_default().into(),
         congestion_control: opt_text(ps.get("congestion_control")),
         udp_relay_mode: opt_text(ps.get("udp_relay_mode")),
         // Tuic always uses TLS (parser default).
@@ -2096,14 +2096,14 @@ fn hysteria2_from_form(
     let hop_interval = opt_u32("hysteria2", "hop", ps.get("hop"))?;
     Ok(Hysteria2Config {
         // The form's `password` routes to the top-level `user_id`.
-        auth: opt_str(user_id).unwrap_or_default(),
+        auth: opt_str(user_id).unwrap_or_default().into(),
         // Hysteria2 always uses TLS (parser default).
         security: SecurityConfig {
             tls: Some(TlsConfig::Tls(tls_opts_always_tls(ps, ss, false))),
             enc: None,
         },
         obfs: opt_text(ps.get("obfs")),
-        obfs_password: opt_text(ps.get("obfs_password")),
+        obfs_password: opt_text(ps.get("obfs_password")).map(|v| v.as_str().into()),
         obfs_min_packet_size: opt_u16(
             "hysteria2",
             "obfs_min_packet_size",
@@ -2138,7 +2138,7 @@ fn hysteria1_from_form(ps: &SettingsMap, ss: &SettingsMap) -> Result<Hysteria1Co
     // sni routes to stream_settings (producer exact-match arm).
     check_keys("hysteria", ss, &["sni"])?;
     Ok(Hysteria1Config {
-        auth: opt_string(ps.get("auth")),
+        auth: opt_string(ps.get("auth")).map(Into::into),
         protocol: opt_text(ps.get("protocol")),
         obfs: opt_text(ps.get("obfs")),
         up_mbps: opt_u32("hysteria", "up_mbps", ps.get("up_mbps"))?,
@@ -2161,7 +2161,7 @@ fn naive_from_form(
     let password = req_string("naive", "password", user_id)?;
     Ok(NaiveConfig {
         username: opt_string(ps.get("user")).unwrap_or_default(),
-        password,
+        password: password.into(),
         // Naive is always TLS (parser default).
         security: SecurityConfig {
             tls: Some(TlsConfig::Tls(TlsOpts::default())),
@@ -2180,7 +2180,7 @@ fn anytls_from_form(
     // sni/alpn route to stream_settings (producer exact-match arm).
     check_keys("anytls", ss, &["sni", "alpn"])?;
     Ok(AnyTlsConfig {
-        password: opt_str(user_id),
+        password: opt_str(user_id).map(Into::into),
         // AnyTLS always uses TLS (parser default).
         security: SecurityConfig {
             tls: Some(TlsConfig::Tls(tls_opts_always_tls(ps, ss, true))),
@@ -2208,7 +2208,7 @@ fn shadowtls_from_form(
             enc: None,
         });
     Ok(ShadowTlsConfig {
-        password: opt_str(user_id),
+        password: opt_str(user_id).map(Into::into),
         version: opt_text(ps.get("version")),
         security,
         remarks: None,
@@ -2240,7 +2240,7 @@ fn ssh_from_form(ps: &SettingsMap, _ss: &SettingsMap) -> Result<SshConfig, Strin
     Ok(SshConfig {
         user: opt_string(ps.get("username")),
         password: None,
-        private_key: opt_string(ps.get("private_key")),
+        private_key: opt_string(ps.get("private_key")).map(Into::into),
         private_key_path: None,
         private_key_passphrase: None,
         host_key: None,
@@ -2255,7 +2255,7 @@ fn tailscale_from_form(ps: &SettingsMap, _ss: &SettingsMap) -> Result<TailscaleC
     check_keys("tailscale", ps, &["auth_key", "control_url", "ephemeral"])?;
     Ok(TailscaleConfig {
         hostname: None,
-        auth_key: opt_string(ps.get("auth_key")),
+        auth_key: opt_string(ps.get("auth_key")).map(Into::into),
         control_url: opt_string(ps.get("control_url")),
         state_directory: None,
         ephemeral: opt_bool(ps.get("ephemeral")),
@@ -2298,7 +2298,7 @@ fn ssr_from_form(
         protocol,
         method,
         obfs,
-        password,
+        password: password.into(),
         params,
         remarks: None,
     })
@@ -2983,7 +2983,12 @@ mod tests {
         };
         assert_eq!(c.username.as_deref(), Some("alice"));
         // The form's `password` routes to top-level `user_id`.
-        assert_eq!(c.password.as_deref(), Some("secret"));
+        assert_eq!(
+            c.password
+                .as_ref()
+                .map(leas_proto::proto_spec::canonical::SecretString::exposed),
+            Some("secret")
+        );
     }
 
     #[test]
@@ -3001,7 +3006,12 @@ mod tests {
             panic!("expected Http config");
         };
         assert_eq!(c.username.as_deref(), Some("alice"));
-        assert_eq!(c.password.as_deref(), Some("secret"));
+        assert_eq!(
+            c.password
+                .as_ref()
+                .map(leas_proto::proto_spec::canonical::SecretString::exposed),
+            Some("secret")
+        );
         assert!(c.security.tls.is_some());
     }
 
@@ -3050,7 +3060,12 @@ mod tests {
             panic!("expected Hysteria2 config");
         };
         assert_eq!(c.obfs.as_deref(), Some("gecko"));
-        assert_eq!(c.obfs_password.as_deref(), Some("gecko-secret"));
+        assert_eq!(
+            c.obfs_password
+                .as_ref()
+                .map(leas_proto::proto_spec::canonical::SecretString::exposed),
+            Some("gecko-secret")
+        );
         assert_eq!(c.obfs_min_packet_size, Some(600));
         assert_eq!(c.obfs_max_packet_size, Some(1300));
         assert_eq!(c.gecko_sizes(), (600, 1300));
@@ -3095,7 +3110,12 @@ mod tests {
         };
         assert_eq!(c.auth, "token");
         assert_eq!(c.obfs.as_deref(), Some("salamander"));
-        assert_eq!(c.obfs_password.as_deref(), Some("obfs-secret"));
+        assert_eq!(
+            c.obfs_password
+                .as_ref()
+                .map(leas_proto::proto_spec::canonical::SecretString::exposed),
+            Some("obfs-secret")
+        );
         assert_eq!(c.hop_interval, Some(5));
         let Some(TlsConfig::Tls(tls)) = &c.security.tls else {
             panic!("expected tls security");
@@ -3123,7 +3143,12 @@ mod tests {
         let ProtocolConfig::Hysteria1(c) = &parsed.protocol.config else {
             panic!("expected Hysteria1 config");
         };
-        assert_eq!(c.auth.as_deref(), Some("token"));
+        assert_eq!(
+            c.auth
+                .as_ref()
+                .map(leas_proto::proto_spec::canonical::SecretString::exposed),
+            Some("token")
+        );
         assert_eq!(c.protocol.as_deref(), Some("udp"));
         assert_eq!(c.up_mbps, Some(100));
         assert_eq!(c.down_mbps, Some(200));
@@ -3213,7 +3238,12 @@ mod tests {
         let ProtocolConfig::AnyTls(c) = &parsed.protocol.config else {
             panic!("expected AnyTls config");
         };
-        assert_eq!(c.password.as_deref(), Some("secret"));
+        assert_eq!(
+            c.password
+                .as_ref()
+                .map(leas_proto::proto_spec::canonical::SecretString::exposed),
+            Some("secret")
+        );
         let Some(TlsConfig::Tls(tls)) = &c.security.tls else {
             panic!("expected tls security");
         };
@@ -3234,7 +3264,12 @@ mod tests {
         let ProtocolConfig::ShadowTls(c) = &parsed.protocol.config else {
             panic!("expected ShadowTls config");
         };
-        assert_eq!(c.password.as_deref(), Some("secret"));
+        assert_eq!(
+            c.password
+                .as_ref()
+                .map(leas_proto::proto_spec::canonical::SecretString::exposed),
+            Some("secret")
+        );
         assert_eq!(c.version.as_deref(), Some("3"));
         let Some(TlsConfig::Tls(tls)) = &c.security.tls else {
             panic!("expected tls security from sni");
@@ -3275,7 +3310,12 @@ mod tests {
             panic!("expected Ssh config");
         };
         assert_eq!(c.user.as_deref(), Some("root"));
-        assert_eq!(c.private_key.as_deref(), Some("key"));
+        assert_eq!(
+            c.private_key
+                .as_ref()
+                .map(leas_proto::proto_spec::canonical::SecretString::exposed),
+            Some("key")
+        );
     }
 
     #[test]
@@ -3291,7 +3331,12 @@ mod tests {
         let ProtocolConfig::Tailscale(c) = &ts.protocol.config else {
             panic!("expected Tailscale config");
         };
-        assert_eq!(c.auth_key.as_deref(), Some("tskey-abc"));
+        assert_eq!(
+            c.auth_key
+                .as_ref()
+                .map(leas_proto::proto_spec::canonical::SecretString::exposed),
+            Some("tskey-abc")
+        );
         assert_eq!(
             c.control_url.as_deref(),
             Some("https://control.example.com")
