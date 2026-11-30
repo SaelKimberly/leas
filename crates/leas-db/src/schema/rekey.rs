@@ -10,7 +10,8 @@
 //! atomically renamed; only provably duplicate identities (same recomputed
 //! uid) merge, using the same link-collision evidence law as `merge.rs`.
 
-use toasty_core::driver::operation::TransactionMode;
+use toasty_core::driver::operation::{TransactionMode, TypedValue};
+use toasty_core::schema::db;
 use toasty_core::stmt::Value;
 
 use crate::Result;
@@ -58,6 +59,7 @@ pub(super) async fn stamp_encryption_normalized(conn: &mut toasty::Connection) -
 }
 
 async fn normalize_encryption_in(tx: &mut impl toasty::Executor) -> Result<()> {
+    let mut changed = false;
     for (id, _kind, config) in read_protocols(tx).await? {
         let leas_proto::proto_spec::ProtocolConfig::Vless(mut vless) = config else {
             continue;
@@ -74,6 +76,7 @@ async fn normalize_encryption_in(tx: &mut impl toasty::Executor) -> Result<()> {
             continue;
         }
         vless.encryption = normalized;
+        changed = true;
         crate::models_toasty::Protocol::filter_by_id(ProtocolId::new(id))
             .update()
             .config(crate::codec::Bin(
@@ -82,7 +85,9 @@ async fn normalize_encryption_in(tx: &mut impl toasty::Executor) -> Result<()> {
             .exec(&mut *tx)
             .await?;
     }
-    rebuild_identities(tx).await?;
+    if changed {
+        rebuild_identities(tx).await?;
+    }
     stamp_marker(tx, ENCRYPTION_MARKER, 1).await
 }
 
@@ -129,6 +134,7 @@ pub(super) async fn stamp_flow_normalized(conn: &mut toasty::Connection) -> Resu
 }
 
 async fn normalize_flow_in(tx: &mut impl toasty::Executor) -> Result<()> {
+    let mut changed = false;
     for (id, _kind, config) in read_protocols(tx).await? {
         let leas_proto::proto_spec::ProtocolConfig::Vless(mut vless) = config else {
             continue;
@@ -143,6 +149,7 @@ async fn normalize_flow_in(tx: &mut impl toasty::Executor) -> Result<()> {
             continue;
         }
         vless.flow = normalized;
+        changed = true;
         crate::models_toasty::Protocol::filter_by_id(ProtocolId::new(id))
             .update()
             .config(crate::codec::Bin(
@@ -151,7 +158,9 @@ async fn normalize_flow_in(tx: &mut impl toasty::Executor) -> Result<()> {
             .exec(&mut *tx)
             .await?;
     }
-    rebuild_identities(tx).await?;
+    if changed {
+        rebuild_identities(tx).await?;
+    }
     stamp_marker(tx, FLOW_MARKER, 1).await
 }
 
@@ -424,6 +433,14 @@ async fn overwrite_measured_fields(
     Ok(())
 }
 
+/// Prepared mapping table for the one-pass rekey.
+const IDENTITY_MAP_SPEC: crate::bulk::BulkSpec = crate::bulk::BulkSpec {
+    prefix: "/*leas:prepared*/ INSERT INTO protocol_identity_map (old_id, new_id, sig, config) VALUES ",
+    suffix: "",
+    cols: 4,
+    width: 1000,
+};
+
 /// Rebuild `protocols` into a fresh table with the recomputed ids/sigs.
 async fn rebuild_protocols(
     tx: &mut impl toasty::Executor,
@@ -441,31 +458,63 @@ async fn rebuild_protocols(
         .map(|c| format!("\"{c}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    for (old, new, sig, config) in rekeyed {
-        // Insert with the FINAL id/sig in the SELECT: a permutation (new id =
-        // another row's old id) would collide if the old id were copied first.
-        let select = columns
-            .iter()
-            .map(|c| match c.as_str() {
-                "id" => new.to_string(),
-                "sig" => sig.to_string(),
-                _ => format!("\"{c}\""),
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        toasty::sql::statement(format!(
-            "INSERT INTO protocols_identity_new ({column_list}) \
-             SELECT {select} FROM protocols WHERE id = {old}"
-        ))
+
+    // One mapping table + one join copy, not one statement per row: a feed's
+    // 100k protocols spent minutes in per-row INSERT/UPDATE before this.
+    toasty::sql::query("DROP TABLE IF EXISTS protocol_identity_map")
         .exec(&mut *tx)
         .await?;
-        toasty::sql::statement(format!(
-            "UPDATE protocols_identity_new SET config = x'{}' WHERE id = {new}",
-            hex::encode(config)
-        ))
-        .exec(&mut *tx)
+    toasty::sql::query(
+        "CREATE TABLE protocol_identity_map (old_id INTEGER PRIMARY KEY, \
+         new_id INTEGER NOT NULL, sig INTEGER NOT NULL, config BLOB NOT NULL)",
+    )
+    .exec(&mut *tx)
+    .await?;
+    let mut sink = crate::bulk::BulkSink::new(&IDENTITY_MAP_SPEC);
+    for (old, new, sig, config) in rekeyed {
+        sink.push(
+            &mut *tx,
+            vec![
+                TypedValue {
+                    value: Value::I64(*old),
+                    ty: db::Type::Integer(8),
+                },
+                TypedValue {
+                    value: Value::I64(*new),
+                    ty: db::Type::Integer(8),
+                },
+                TypedValue {
+                    value: Value::I64(*sig),
+                    ty: db::Type::Integer(8),
+                },
+                TypedValue {
+                    value: Value::Bytes(config.clone()),
+                    ty: db::Type::Blob,
+                },
+            ],
+        )
         .await?;
     }
+    sink.finish(&mut *tx).await?;
+
+    let select = columns
+        .iter()
+        .map(|c| match c.as_str() {
+            "id" => "COALESCE(m.new_id, p.id)".to_owned(),
+            "sig" => "COALESCE(m.sig, p.sig)".to_owned(),
+            "config" => "COALESCE(m.config, p.config)".to_owned(),
+            _ => format!("p.\"{c}\""),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    toasty::sql::statement(format!(
+        "INSERT INTO protocols_identity_new ({column_list}) \
+         SELECT {select} FROM protocols p \
+         LEFT JOIN protocol_identity_map m ON m.old_id = p.id"
+    ))
+    .exec(&mut *tx)
+    .await?;
+
     toasty::sql::query("DROP TABLE protocols")
         .exec(&mut *tx)
         .await?;
@@ -481,7 +530,7 @@ async fn rebuild_protocols(
 /// Rebuild `profile_stats` into a fresh table with the recomputed protocol ids.
 async fn rebuild_profile_stats(
     tx: &mut impl toasty::Executor,
-    rekeyed: &[(i64, i64, i64, Vec<u8>)],
+    _rekeyed: &[(i64, i64, i64, Vec<u8>)],
 ) -> Result<()> {
     let ddl = table_ddl(tx, "profile_stats", "profile_stats_identity_new").await?;
     let indexes = index_ddl(tx, "profile_stats").await?;
@@ -495,25 +544,24 @@ async fn rebuild_profile_stats(
         .map(|c| format!("\"{c}\""))
         .collect::<Vec<_>>()
         .join(", ");
-    for (old, new, ..) in rekeyed {
-        let select = columns
-            .iter()
-            .map(|c| {
-                if c == "protocol_id" {
-                    new.to_string()
-                } else {
-                    format!("\"{c}\"")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        toasty::sql::statement(format!(
-            "INSERT INTO profile_stats_identity_new ({column_list}) \
-             SELECT {select} FROM profile_stats WHERE protocol_id = {old}"
-        ))
-        .exec(&mut *tx)
-        .await?;
-    }
+    let select = columns
+        .iter()
+        .map(|c| {
+            if c == "protocol_id" {
+                "COALESCE(m.new_id, ps.protocol_id)".to_owned()
+            } else {
+                format!("ps.\"{c}\"")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    toasty::sql::statement(format!(
+        "INSERT INTO profile_stats_identity_new ({column_list}) \
+         SELECT {select} FROM profile_stats ps \
+         LEFT JOIN protocol_identity_map m ON m.old_id = ps.protocol_id"
+    ))
+    .exec(&mut *tx)
+    .await?;
     toasty::sql::query("DROP TABLE profile_stats")
         .exec(&mut *tx)
         .await?;
@@ -523,6 +571,9 @@ async fn rebuild_profile_stats(
     for sql in indexes {
         toasty::sql::query(sql).exec(&mut *tx).await?;
     }
+    toasty::sql::query("DROP TABLE IF EXISTS protocol_identity_map")
+        .exec(&mut *tx)
+        .await?;
     Ok(())
 }
 
