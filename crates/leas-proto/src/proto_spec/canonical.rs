@@ -16,7 +16,13 @@ use uuid::Uuid;
 use crate::urlx::TinyText;
 
 fn decode_b64(raw: &str) -> Option<Vec<u8>> {
-    super::utils::decode_base64(raw).ok()
+    use base64::Engine as _;
+    base64::prelude::BASE64_URL_SAFE_NO_PAD
+        .decode(raw)
+        .or_else(|_| base64::prelude::BASE64_STANDARD_NO_PAD.decode(raw))
+        .or_else(|_| base64::engine::general_purpose::URL_SAFE.decode(raw))
+        .or_else(|_| base64::engine::general_purpose::STANDARD.decode(raw))
+        .ok()
 }
 
 fn encode_std(bytes: &[u8]) -> String {
