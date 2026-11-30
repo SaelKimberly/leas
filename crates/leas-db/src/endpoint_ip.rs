@@ -36,6 +36,8 @@ use crate::models_toasty::{EndpointId, EndpointIp};
 use indexmap::IndexMap;
 use rapidhash::fast::RandomState as RapidState;
 use smallvec::SmallVec;
+use toasty_core::driver::operation::TypedValue;
+use toasty_core::schema::db;
 use toasty_core::stmt::Value;
 
 /// Family byte of an IPv4 key: every IPv4 address sorts before every IPv6.
@@ -118,6 +120,22 @@ pub fn key_from_hex(hex: &str) -> Option<IpAddr> {
     ip_of(&key[..bytes.len() / 2])
 }
 
+/// Statement shape for IP-literal rows.
+const LITERAL_SPEC: crate::bulk::BulkSpec = crate::bulk::BulkSpec {
+    prefix: "/*leas:prepared*/ INSERT INTO \"endpoint_ip\" (\"endpoint_id\", \"ip_key\") VALUES ",
+    suffix: " ON CONFLICT(\"endpoint_id\", \"ip_key\") DO NOTHING",
+    cols: 2,
+    width: 100,
+};
+
+/// Statement shape for country updates.
+const COUNTRY_SPEC: crate::bulk::BulkSpec = crate::bulk::BulkSpec {
+    prefix: "/*leas:prepared*/ INSERT INTO \"endpoint_ip\" (\"endpoint_id\", \"ip_key\", \"country\") VALUES ",
+    suffix: " ON CONFLICT(\"endpoint_id\", \"ip_key\") DO UPDATE SET \"country\" = excluded.\"country\"",
+    cols: 3,
+    width: 100,
+};
+
 /// Replace the resolved address set of `endpoint_id` with `ips`.
 ///
 /// One transaction's worth of work — the caller owns the transaction — and a
@@ -178,7 +196,6 @@ pub async fn insert_literals_bulk(
     conn: &mut impl toasty::Executor,
     rows: &[(EndpointId, IpAddr)],
 ) -> Result<()> {
-    use std::fmt::Write as _;
     if rows.is_empty() {
         return Ok(());
     }
@@ -189,30 +206,24 @@ pub async fn insert_literals_bulk(
     for (id, ip) in rows {
         seen.insert((id.get(), key_of_inline(*ip)), ());
     }
-    let entries: Vec<(i64, IpKey)> = seen.into_keys().collect();
-    for chunk in entries.chunks(LITERAL_BULK_ROWS) {
-        let mut sql = String::with_capacity(chunk.len() * 48 + 96);
-        sql.push_str("INSERT INTO \"endpoint_ip\" (\"endpoint_id\", \"ip_key\") VALUES ");
-        for (i, (id, key)) in chunk.iter().enumerate() {
-            if i > 0 {
-                sql.push(',');
-            }
-            let _ = write!(sql, "({id}, x'{}')", hex_lit(key));
-        }
-        sql.push_str(" ON CONFLICT(\"endpoint_id\", \"ip_key\") DO NOTHING");
-        toasty::sql::statement(sql).exec(conn).await?;
+    let mut sink = crate::bulk::BulkSink::new(&LITERAL_SPEC);
+    for (id, key) in seen.into_keys() {
+        sink.push(
+            conn,
+            vec![
+                TypedValue {
+                    value: Value::I64(id),
+                    ty: db::Type::Integer(8),
+                },
+                TypedValue {
+                    value: Value::Bytes(key.to_vec()),
+                    ty: db::Type::Blob,
+                },
+            ],
+        )
+        .await?;
     }
-    Ok(())
-}
-
-/// Rows per bulk statement — the same 400 the other import bulk writers use
-/// (`database::IMPORT_STATEMENT_ROWS`); kept local because that constant is
-/// private to its module.
-const LITERAL_BULK_ROWS: usize = 400;
-
-/// Lowercase hex of a key, for a `x'…'` blob literal.
-fn hex_lit(bytes: &[u8]) -> String {
-    hex::encode(bytes)
+    sink.finish(conn).await
 }
 
 /// The persisted countries of `ids`, keyed by endpoint and address key.
@@ -286,47 +297,36 @@ pub(crate) async fn set_countries_bulk(
     conn: &mut impl toasty::Executor,
     rows: &[(EndpointId, IpAddr, String)],
 ) -> Result<()> {
-    use std::fmt::Write as _;
     if rows.is_empty() {
         return Ok(());
     }
-    // Dedup by (endpoint, key), LAST occurrence winning: the PK is the pair, and
-    // two rows for one address in one statement are a write collision, not two
-    // writes. Last-wins is the semantics of the per-row loop this replaced (a
-    // later `set_country` overwrote an earlier one) and of
-    // `write_behind::CountrySpec::coalesce`, which already keeps one row per
-    // endpoint — so this branch is not reachable FROM the geo drain today, and it
-    // exists to keep the ordering contract explicit rather than to be exercised.
-    // First-seen order is preserved so the statement's row order is stable.
     let mut pairs: IndexMap<(i64, IpKey), &str, RapidState> =
         IndexMap::with_capacity_and_hasher(rows.len(), RapidState::default());
     for (id, ip, iso) in rows {
-        // Last occurrence wins; `IndexMap` keeps the first-seen row position.
         pairs.insert((id.get(), key_of_inline(*ip)), iso.as_str());
     }
-    let entries: Vec<((i64, IpKey), &str)> = pairs.into_iter().collect();
-    for chunk in entries.chunks(LITERAL_BULK_ROWS) {
-        let mut sql = String::with_capacity(chunk.len() * 64 + 160);
-        sql.push_str(
-            "INSERT INTO \"endpoint_ip\" (\"endpoint_id\", \"ip_key\", \"country\") VALUES ",
-        );
-        for (i, ((id, key), iso)) in chunk.iter().enumerate() {
-            if i > 0 {
-                sql.push(',');
-            }
-            let _ = write!(
-                sql,
-                "({id}, x'{}', {})",
-                hex_lit(key),
-                crate::database::sql_lit(iso)
-            );
-        }
-        sql.push_str(
-            " ON CONFLICT(\"endpoint_id\", \"ip_key\") DO UPDATE SET \"country\" = excluded.\"country\"",
-        );
-        toasty::sql::statement(sql).exec(conn).await?;
+    let mut sink = crate::bulk::BulkSink::new(&COUNTRY_SPEC);
+    for ((id, key), iso) in pairs {
+        sink.push(
+            conn,
+            vec![
+                TypedValue {
+                    value: Value::I64(id),
+                    ty: db::Type::Integer(8),
+                },
+                TypedValue {
+                    value: Value::Bytes(key.to_vec()),
+                    ty: db::Type::Blob,
+                },
+                TypedValue {
+                    value: Value::String(iso.to_owned()),
+                    ty: db::Type::Text,
+                },
+            ],
+        )
+        .await?;
     }
-    Ok(())
+    sink.finish(conn).await
 }
 
 /// The id list form every raw statement here inlines.

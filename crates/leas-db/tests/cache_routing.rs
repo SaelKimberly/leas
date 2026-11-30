@@ -115,3 +115,46 @@ async fn unique_raw_sql_texts_do_not_grow_the_statement_cache() {
          count, +123,580 KiB at the page-hydration shape); it grew {grew} KiB"
     );
 }
+
+#[tokio::test]
+async fn marked_sql_prepares_once_and_unmarked_sql_stays_uncached() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Database::open(dir.path().join("prepared.db"))
+        .await
+        .expect("open");
+    let mut conn = db.connection().await.expect("conn");
+    toasty::sql::statement("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+        .exec(&mut conn)
+        .await
+        .expect("create");
+
+    let before = leas_db::prepared_prepare_misses();
+    for id in 0..2 {
+        toasty::sql::statement(format!(
+            "/*leas:prepared*/ INSERT INTO t (id) VALUES (?), (?)"
+        ))
+        .bind(id * 2)
+        .bind(id * 2 + 1)
+        .exec(&mut conn)
+        .await
+        .expect("marked insert");
+    }
+    assert_eq!(
+        leas_db::prepared_prepare_misses() - before,
+        1,
+        "the same marked text must prepare once"
+    );
+
+    let before = leas_db::prepared_prepare_misses();
+    for id in 10..12 {
+        toasty::sql::statement(format!("INSERT INTO t (id) VALUES ({id})"))
+            .exec(&mut conn)
+            .await
+            .expect("unmarked insert");
+    }
+    assert_eq!(
+        leas_db::prepared_prepare_misses() - before,
+        0,
+        "unmarked raw SQL never enters the bounded cache"
+    );
+}

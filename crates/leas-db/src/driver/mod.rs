@@ -54,6 +54,7 @@ pub(crate) use value::from_turso_infer;
 
 use async_trait::async_trait;
 use std::borrow::Cow;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -98,6 +99,8 @@ enum SqlReturn {
 enum Prepare {
     Cached,
     Uncached,
+    /// Ingest marker: a bounded local cache, never turso's unbounded map.
+    Bounded,
 }
 
 const CREATE_MIGRATIONS_TABLE: &str = "\
@@ -480,6 +483,8 @@ impl Driver for Turso {
             conn,
             default_begin_sql,
             query_log: cx.query_log,
+            prepared: HashMap::new(),
+            prepared_order: VecDeque::new(),
         }))
     }
 
@@ -517,7 +522,24 @@ pub struct Connection {
     /// driver's configured mode and MVCC default at `connect()` time.
     default_begin_sql: &'static str,
     query_log: QueryLogConfig,
+    /// Marker-only prepared statements (`/*leas:prepared*/`), bounded by
+    /// `PREPARED_CAP`. Ordinary raw SQL stays uncached.
+    prepared: HashMap<String, turso::Statement>,
+    prepared_order: VecDeque<String>,
 }
+
+/// Bound on cached ingest statements per connection: one full-width template
+/// and one exact tail per ingest family fits; a schema push clears it.
+const PREPARED_CAP: usize = 16;
+
+/// Test observability: every bounded-cache MISS is a real `prepare`.
+static PREPARED_MISSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn prepared_prepare_misses() -> usize {
+    PREPARED_MISSES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+const PREPARED_MARKER: &str = "/*leas:prepared*/";
 
 impl fmt::Debug for Connection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -564,6 +586,26 @@ impl Connection {
         let mut stmt = match prepare {
             Prepare::Cached => self.conn.prepare_cached(sql_str).await,
             Prepare::Uncached => self.conn.prepare(sql_str).await,
+            Prepare::Bounded => Ok({
+                if let Some(stmt) = self.prepared.get(sql_str) {
+                    stmt.clone()
+                } else {
+                    PREPARED_MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let stmt = self
+                        .conn
+                        .prepare(sql_str)
+                        .await
+                        .map_err(classify_turso_error)?;
+                    if self.prepared.len() >= PREPARED_CAP
+                        && let Some(old) = self.prepared_order.pop_front()
+                    {
+                        self.prepared.remove(&old);
+                    }
+                    self.prepared.insert(sql_str.to_owned(), stmt.clone());
+                    self.prepared_order.push_back(sql_str.to_owned());
+                    stmt
+                }
+            }),
         }
         .map_err(classify_turso_error)?;
 
@@ -635,11 +677,14 @@ impl toasty_core::driver::Connection for Connection {
                     RawSqlRet::Infer => SqlReturn::Infer,
                     RawSqlRet::Types(types) => SqlReturn::Types(types),
                 };
-                // Hand-built, literal-inlined SQL: its text is unique per
-                // call, so it must NOT go through the per-connection cache.
-                return self
-                    .exec_sql(&op.sql, op.params, ret, Prepare::Uncached)
-                    .await;
+                // Marked bulk SQL gets the bounded cache; every other raw
+                // statement is unique per call and stays uncached.
+                let prepare = if op.sql.contains(PREPARED_MARKER) {
+                    Prepare::Bounded
+                } else {
+                    Prepare::Uncached
+                };
+                return self.exec_sql(&op.sql, op.params, ret, prepare).await;
             }
             Operation::Transaction(op) => {
                 if let Transaction::Start { isolation, .. } = &op
@@ -682,7 +727,10 @@ impl toasty_core::driver::Connection for Connection {
             statements.extend(create_table_stmts(&schema.db, table));
         }
 
-        exec_ddl(&self.conn, &statements).await
+        let result = exec_ddl(&self.conn, &statements).await;
+        self.prepared.clear();
+        self.prepared_order.clear();
+        result
     }
 
     async fn applied_migrations(

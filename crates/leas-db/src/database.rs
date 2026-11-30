@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use toasty::Executor;
 use toasty::stmt::IntoStatement;
-use toasty_core::driver::operation::TransactionMode;
+use toasty_core::driver::operation::{TransactionMode, TypedValue};
+use toasty_core::schema::db;
 use toasty_core::stmt::Value;
 
 use crate::error::{DatabaseError, Result};
@@ -840,14 +841,9 @@ impl Database {
     }
 }
 
-/// Rows per literal statement chunk in the link writers
-/// ([`Database::apply_link_patches`], [`upsert_links_bulk`]) — a
-/// statement-size bound, not a predicate-depth one: both writers emit one
-/// multi-row upsert per chunk, whose width does not change its expression depth
-/// (measured 2026-09-16: 400 / 1,000 / 2,000 rows per statement are equal
-/// within noise — 11.1 / 10.6 / 10.6 ms for a 512-patch window), so this
-/// number is free to move.
-const LINK_STATEMENT_ROWS: usize = 400;
+/// Prepared link width: 24 columns × 50 rows = 1 200 binds, the measured
+/// memory/flat-throughput point; the literal writer's 400 would bind 9 600.
+const LINK_PREPARED_ROWS: usize = 50;
 
 /// Endpoints per transaction in [`Database::update_endpoint_resolutions`].
 /// One transaction carries the `resolved_at` update, the address-set rewrite
@@ -873,89 +869,17 @@ pub fn sql_lit(s: &str) -> String {
     out
 }
 
-/// A SQL TEXT literal for a nullable column (`NULL` when absent).
-fn sql_opt_lit(s: Option<&str>) -> String {
-    s.map_or_else(|| "NULL".to_string(), sql_lit)
-}
-
-/// A SQL integer literal for a nullable column.
-fn sql_opt_num(n: Option<i64>) -> String {
-    n.map_or_else(|| "NULL".to_string(), |n| n.to_string())
-}
-
 const LINK_COMPARE_KEYS: &str = "protocol_id, endpoint_id";
 
-/// The `INSERT … VALUES (…),(…)` prefix both link writers share; a caller
-/// appends its tuples and then the `ON CONFLICT` action. The column order IS
-/// the order [`link_values_sql`] emits.
-const LINK_UPSERT_PREFIX: &str = "INSERT INTO profile_stats (protocol_id, endpoint_id, \
+/// The prepared `INSERT … VALUES (…),(…)` prefix for both link writers; the
+/// column order is the binder's order in [`link_values`].
+const LINK_UPSERT_PREFIX: &str = "/*leas:prepared*/ INSERT INTO profile_stats (protocol_id, endpoint_id, \
      last_used_at, last_seen_at, latency_real_delay, latency_fast_delay, latency_ip, \
      latency_auth, speed_bps, \
      error, error_kind, error_text, error_stage, error_cause, purge_reason, \
      traffic_today_up, traffic_today_down, \
      traffic_total_up, traffic_total_down, created_at, updated_at, version, \
      stab_mask, stab_len) VALUES ";
-
-/// The whole-snapshot SQL tuple for one link.
-///
-/// SQL literals rather than binds: turso charges ~0.8 ms per bound parameter
-/// (200 ids = 174 ms against 9.7 ms for the same statement with literals), and a
-/// chunk carries 20 columns per row.
-fn link_values_sql(link: &ProfileStats, now: i64) -> String {
-    use std::fmt::Write as _;
-
-    let mut sql = String::with_capacity(160);
-    let _ = write!(
-        sql,
-        "({}, {}, NULL, {}, ",
-        link.protocol_id.get(),
-        link.endpoint_id.get(),
-        link.last_seen_at
-    );
-    // The four measurement columns. There is no discriminator any more: a
-    // row's provenance is carried by WHICH delay column is populated
-    // (schema 19, spec D4).
-    let _ = write!(
-        sql,
-        "{}, {}, {}, {}",
-        sql_opt_num(link.latency.real_delay.map(i64::from)),
-        sql_opt_num(link.latency.fast_delay.map(i64::from)),
-        sql_opt_lit(link.latency.ip.as_deref()),
-        sql_opt_num(link.latency.auth),
-    );
-    let _ = write!(sql, ", {}, ", sql_opt_num(link.speed_bps));
-    match &link.error {
-        Some(error) => {
-            let _ = write!(
-                sql,
-                "1, {}, {}, {}, {}",
-                sql_lit(error_kind_str(error.kind)),
-                sql_lit(&error.text),
-                sql_opt_lit(error.stage.map(failure_stage_str)),
-                sql_opt_lit(error.cause.map(failure_cause_str))
-            );
-        }
-        None => sql.push_str("NULL, NULL, NULL, NULL, NULL"),
-    }
-    let _ = write!(
-        sql,
-        ", {}",
-        sql_opt_lit(link.purge_reason.map(purge_reason_str))
-    );
-    let _ = write!(
-        sql,
-        ", {}, {}, {}, {}, {}, {}, 1, {}, {})",
-        link.traffic.today_up,
-        link.traffic.today_down,
-        link.traffic.total_up,
-        link.traffic.total_down,
-        now,
-        now,
-        link.stab_mask,
-        link.stab_len
-    );
-    sql
-}
 
 /// The `ON CONFLICT (protocol_id, endpoint_id) …` action for one patch's column
 /// groups.
@@ -1043,19 +967,72 @@ async fn exec_link_upsert(
     conflict: &str,
     now: i64,
 ) -> Result<()> {
-    for chunk in rows.chunks(LINK_STATEMENT_ROWS) {
-        let mut sql = String::with_capacity(chunk.len() * 160 + LINK_UPSERT_PREFIX.len());
-        sql.push_str(LINK_UPSERT_PREFIX);
-        for (i, link) in chunk.iter().enumerate() {
-            if i > 0 {
-                sql.push(',');
-            }
-            sql.push_str(&link_values_sql(link, now));
-        }
-        sql.push_str(conflict);
-        toasty::sql::statement(sql).exec(tx).await?;
+    let spec = crate::bulk::BulkSpec {
+        prefix: LINK_UPSERT_PREFIX,
+        suffix: conflict,
+        cols: 24,
+        width: LINK_PREPARED_ROWS,
+    };
+    let mut sink = crate::bulk::BulkSink::new(&spec);
+    for link in rows {
+        sink.push(tx, link_values(link, now)).await?;
     }
-    Ok(())
+    sink.finish(tx).await
+}
+
+fn opt_i64(value: Option<i64>) -> TypedValue {
+    TypedValue {
+        value: value.map_or(Value::Null, Value::I64),
+        ty: db::Type::Integer(8),
+    }
+}
+
+fn opt_text(value: Option<&str>) -> TypedValue {
+    TypedValue {
+        value: value.map_or(Value::Null, |v| Value::String(v.to_owned())),
+        ty: db::Type::Text,
+    }
+}
+
+fn link_values(link: &ProfileStats, now: i64) -> Vec<TypedValue> {
+    let (error, kind, text, stage, cause) =
+        link.error
+            .as_ref()
+            .map_or((false, None, None, None, None), |e| {
+                (
+                    true,
+                    Some(error_kind_str(e.kind)),
+                    Some(e.text.as_str()),
+                    e.stage.map(failure_stage_str),
+                    e.cause.map(failure_cause_str),
+                )
+            });
+    vec![
+        typed_i64(link.protocol_id.get()),
+        typed_i64(link.endpoint_id.get()),
+        opt_i64(None),
+        typed_i64(link.last_seen_at),
+        opt_i64(link.latency.real_delay.map(i64::from)),
+        opt_i64(link.latency.fast_delay.map(i64::from)),
+        opt_text(link.latency.ip.as_deref()),
+        opt_i64(link.latency.auth),
+        opt_i64(link.speed_bps),
+        opt_i64(error.then_some(1)),
+        opt_text(kind),
+        opt_text(text),
+        opt_text(stage),
+        opt_text(cause),
+        opt_text(link.purge_reason.map(purge_reason_str)),
+        typed_i64(link.traffic.today_up),
+        typed_i64(link.traffic.today_down),
+        typed_i64(link.traffic.total_up),
+        typed_i64(link.traffic.total_down),
+        typed_i64(now),
+        typed_i64(now),
+        typed_i64(1),
+        typed_i64(link.stab_mask),
+        typed_i64(link.stab_len),
+    ]
 }
 
 /// The `CHECK`-constrained storage text of a [`ProfileErr`] variant. An
@@ -1623,18 +1600,17 @@ impl Database {
                 continue;
             }
             let conflict = link_patch_conflict_sql(LinkGroups(bucket));
-            for chunk in shape.chunks(LINK_STATEMENT_ROWS) {
-                let mut sql = String::with_capacity(chunk.len() * 160 + LINK_UPSERT_PREFIX.len());
-                sql.push_str(LINK_UPSERT_PREFIX);
-                for (i, patch) in chunk.iter().enumerate() {
-                    if i > 0 {
-                        sql.push(',');
-                    }
-                    sql.push_str(&link_values_sql(&patch.link, now));
-                }
-                sql.push_str(&conflict);
-                toasty::sql::statement(sql).exec(tx).await?;
+            let spec = crate::bulk::BulkSpec {
+                prefix: LINK_UPSERT_PREFIX,
+                suffix: &conflict,
+                cols: 24,
+                width: LINK_PREPARED_ROWS,
+            };
+            let mut sink = crate::bulk::BulkSink::new(&spec);
+            for patch in &shape {
+                sink.push(&mut *tx, link_values(&patch.link, now)).await?;
             }
+            sink.finish(&mut *tx).await?;
         }
 
         Ok(patches.len())
@@ -2951,11 +2927,6 @@ impl Database {
 // are copied verbatim from the single-row methods above — the bulk path must
 // never drift from them.
 
-/// Rows per multi-row statement on the import path. `LINK_STATEMENT_ROWS`
-/// (400) is the measured value for the link writer; these tables are narrower,
-/// so they use the same chunk size rather than inventing a second constant.
-const IMPORT_STATEMENT_ROWS: usize = LINK_STATEMENT_ROWS;
-
 /// Insert-or-update many endpoints on the caller's executor (usually a
 /// `&mut Transaction`). Empty slice is a no-op.
 ///
@@ -2970,43 +2941,33 @@ const IMPORT_STATEMENT_ROWS: usize = LINK_STATEMENT_ROWS;
 /// stamp a resolution the resolver owns.
 #[tracing::instrument(target = "db_method", skip_all, fields(retries = tracing::field::Empty))]
 pub async fn upsert_endpoints_bulk(tx: &mut impl toasty::Executor, eps: &[Endpoint]) -> Result<()> {
-    use std::fmt::Write as _;
     if eps.is_empty() {
         return Ok(());
     }
+    const SPEC: crate::bulk::BulkSpec = crate::bulk::BulkSpec {
+        prefix: "/*leas:prepared*/ INSERT INTO \"endpoints\" (\"id\", \"domain\", \"sub_domain\", \"port\", \"ports\", \"last_source\", \"created_at\") VALUES ",
+        suffix: " ON CONFLICT(\"id\") DO UPDATE SET \"domain\" = excluded.\"domain\", \"sub_domain\" = excluded.\"sub_domain\", \"port\" = excluded.\"port\", \"ports\" = excluded.\"ports\", \"last_source\" = excluded.\"last_source\"",
+        cols: 7,
+        width: crate::bulk::ENDPOINT_WIDTH,
+    };
     let created = now_epoch();
-    for chunk in eps.chunks(IMPORT_STATEMENT_ROWS) {
-        let mut sql = String::with_capacity(chunk.len() * 96 + 96);
-        sql.push_str(
-            "INSERT INTO \"endpoints\" (\"id\", \"domain\", \"sub_domain\", \"port\", \"ports\", \
-             \"last_source\", \"created_at\") VALUES ",
-        );
-        for (i, e) in chunk.iter().enumerate() {
-            if i > 0 {
-                sql.push(',');
-            }
-            let _ = write!(
-                sql,
-                "({}, {}, {}, {}, {}, {}, {})",
-                e.id.get(),
-                sql_lit(&e.domain),
-                sql_lit(&e.sub_domain),
-                e.port,
-                sql_lit(&blob_lit(&e.ports)),
-                e.last_source
-                    .as_deref()
-                    .map_or_else(|| "NULL".to_owned(), sql_lit),
-                created
-            );
-        }
-        sql.push_str(
-            " ON CONFLICT(\"id\") DO UPDATE SET \"domain\" = excluded.\"domain\", \
-             \"sub_domain\" = excluded.\"sub_domain\", \"port\" = excluded.\"port\", \
-             \"ports\" = excluded.\"ports\", \"last_source\" = excluded.\"last_source\"",
-        );
-        toasty::sql::statement(sql).exec(tx).await?;
+    let mut sink = crate::bulk::BulkSink::new(&SPEC);
+    for e in eps {
+        sink.push(
+            tx,
+            vec![
+                typed_i64(e.id.get()),
+                typed_text(&e.domain),
+                typed_text(&e.sub_domain),
+                typed_i64(i64::from(e.port)),
+                typed_text(&blob_lit(&e.ports)),
+                opt_text_value(e.last_source.as_deref()),
+                typed_i64(created),
+            ],
+        )
+        .await?;
     }
-    Ok(())
+    sink.finish(tx).await
 }
 
 /// The `ports` column's stored text: an array of `u16` as JSON, matching what
@@ -3027,11 +2988,12 @@ fn blob_lit(ports: &[u16]) -> String {
     out
 }
 
-/// Insert-or-update many protocols on the caller's executor. Empty slice is a
-/// no-op. Same deferred-unloaded guard as `Database::upsert_protocol`.
+/// Insert-or-update many protocols on the caller's executor.
+///
+/// Empty slice is a no-op. Same deferred-unloaded guard as
+/// `Database::upsert_protocol`.
 #[tracing::instrument(target = "db_method", skip_all, fields(retries = tracing::field::Empty))]
 pub async fn upsert_protocols_bulk(tx: &mut impl Executor, ps: &[Protocol]) -> Result<()> {
-    use std::fmt::Write as _;
     for p in ps {
         if p.config.is_unloaded() {
             return Err(DatabaseError::Generic(
@@ -3040,62 +3002,72 @@ pub async fn upsert_protocols_bulk(tx: &mut impl Executor, ps: &[Protocol]) -> R
             ));
         }
     }
-    // One 400-row statement per chunk, not one typed upsert per protocol.
-    // Measured on a realistic VLESS payload (a ~400 B config plus the embed
-    // columns): 20 000 protocols cost 658-713 ms as typed single-row upserts
-    // against 125-155 ms this way — `docs/research/2026-11-16-turso-0.9-delta.md`
-    // §5. The column list, the enum labels (`as_db_label`, the toasty embed
-    // spelling — never the wire `as_str`), the INTEGER flag and the config
-    // JSON are the exact forms the typed writer stores; the test
-    // `protocols_bulk_matches_the_typed_writer` pins that equality.
+    const SPEC: crate::bulk::BulkSpec = crate::bulk::BulkSpec {
+        prefix: "/*leas:prepared*/ INSERT INTO protocols (id, sig, proto_kind, transport_type, \
+                 security_type, security_sni, security_fp, security_insecure, config, created_at) \
+                 VALUES ",
+        suffix: " ON CONFLICT(id) DO UPDATE SET sig = excluded.sig, \
+                 proto_kind = excluded.proto_kind, transport_type = excluded.transport_type, \
+                 security_type = excluded.security_type, security_sni = excluded.security_sni, \
+                 security_fp = excluded.security_fp, \
+                 security_insecure = excluded.security_insecure, config = excluded.config",
+        cols: 10,
+        width: crate::bulk::PROTOCOL_WIDTH,
+    };
     let created = now_epoch();
-    for chunk in ps.chunks(IMPORT_STATEMENT_ROWS) {
-        let mut sql = String::with_capacity(chunk.len() * 320 + 320);
-        sql.push_str(
-            "INSERT INTO protocols (id, sig, proto_kind, transport_type, security_type, \
-             security_sni, security_fp, security_insecure, config, created_at) VALUES ",
-        );
-        for (i, p) in chunk.iter().enumerate() {
-            if i > 0 {
-                sql.push(',');
-            }
-            let config = crate::codec::encode(&p.config.get().0).map_err(|e| {
-                DatabaseError::Generic(format!("upsert_protocols_bulk: config codec: {e}"))
-            })?;
-            let _ = write!(
-                sql,
-                "({}, {}, {}, {}, {}, {}, {}, {}, x'{}', {created})",
-                p.id.get(),
-                p.sig,
-                sql_lit(p.proto_kind.as_db_label()),
-                sql_lit(p.transport.r#type.as_db_label()),
-                sql_lit(p.security.r#type.as_str()),
-                p.security
-                    .sni
-                    .as_deref()
-                    .map_or_else(|| "NULL".to_owned(), sql_lit),
-                p.security
-                    .fp
-                    .as_deref()
-                    .map_or_else(|| "NULL".to_owned(), sql_lit),
-                p.security
-                    .insecure
-                    .map_or_else(|| "NULL".to_owned(), |b| i64::from(b).to_string()),
-                hex::encode(config),
-            );
-        }
-        // The typed upsert's conflict action: every field this writer owns
-        // EXCEPT `created_at`, which `on_create` stamps once.
-        sql.push_str(
-            " ON CONFLICT(id) DO UPDATE SET sig = excluded.sig, \
-             proto_kind = excluded.proto_kind, transport_type = excluded.transport_type, \
-             security_type = excluded.security_type, security_sni = excluded.security_sni, \
-             security_fp = excluded.security_fp, \
-             security_insecure = excluded.security_insecure, config = excluded.config",
-        );
-        toasty::sql::statement(sql).exec(&mut *tx).await?;
+    let mut sink = crate::bulk::BulkSink::new(&SPEC);
+    for p in ps {
+        let config = crate::codec::encode(&p.config.get().0).map_err(|e| {
+            DatabaseError::Generic(format!("upsert_protocols_bulk: config codec: {e}"))
+        })?;
+        sink.push(
+            tx,
+            vec![
+                typed_i64(p.id.get()),
+                typed_i64(p.sig),
+                typed_text(p.proto_kind.as_db_label()),
+                typed_text(p.transport.r#type.as_db_label()),
+                typed_text(p.security.r#type.as_str()),
+                opt_text_value(p.security.sni.as_deref()),
+                opt_text_value(p.security.fp.as_deref()),
+                TypedValue {
+                    value: p
+                        .security
+                        .insecure
+                        .map_or(Value::Null, |b| Value::I64(i64::from(b))),
+                    ty: db::Type::Integer(8),
+                },
+                TypedValue {
+                    value: Value::Bytes(config),
+                    ty: db::Type::Blob,
+                },
+                typed_i64(created),
+            ],
+        )
+        .await?;
     }
-    Ok(())
+    sink.finish(tx).await
+}
+
+const fn typed_i64(value: i64) -> TypedValue {
+    TypedValue {
+        value: Value::I64(value),
+        ty: db::Type::Integer(8),
+    }
+}
+
+fn typed_text(value: &str) -> TypedValue {
+    TypedValue {
+        value: Value::String(value.to_owned()),
+        ty: db::Type::Text,
+    }
+}
+
+fn opt_text_value(value: Option<&str>) -> TypedValue {
+    TypedValue {
+        value: value.map_or(Value::Null, |v| Value::String(v.to_owned())),
+        ty: db::Type::Text,
+    }
 }
 
 /// Insert-or-update many per-pair link rows on the caller's executor — the
@@ -3166,38 +3138,34 @@ pub async fn upsert_endpoint_group_links_bulk(
     tx: &mut impl toasty::Executor,
     egs: &[EndpointGroup],
 ) -> Result<()> {
-    use std::fmt::Write as _;
     if egs.is_empty() {
         return Ok(());
     }
-    for chunk in egs.chunks(IMPORT_STATEMENT_ROWS) {
-        let mut sql = String::with_capacity(chunk.len() * 72 + 96);
-        sql.push_str(
-            "INSERT INTO \"endpoint_groups\" (\"endpoint_id\", \"group_id\", \"last_seen_at\", \
-             \"sort_order\") VALUES ",
-        );
-        for (i, eg) in chunk.iter().enumerate() {
-            if i > 0 {
-                sql.push(',');
-            }
-            let _ = write!(
-                sql,
-                "({}, {}, {}, {})",
-                eg.endpoint_id.get(),
-                sql_lit(&eg.group_id),
-                eg.last_seen_at,
-                eg.sort_order
-                    .map_or_else(|| "NULL".to_owned(), |o| o.to_string()),
-            );
-        }
-        sql.push_str(
-            " ON CONFLICT(\"endpoint_id\", \"group_id\") DO UPDATE SET \
-             \"last_seen_at\" = excluded.\"last_seen_at\", \
-             \"sort_order\" = excluded.\"sort_order\"",
-        );
-        toasty::sql::statement(sql).exec(tx).await?;
+    const SPEC: crate::bulk::BulkSpec = crate::bulk::BulkSpec {
+        prefix: "/*leas:prepared*/ INSERT INTO \"endpoint_groups\" (\"endpoint_id\", \"group_id\", \"last_seen_at\", \"sort_order\") VALUES ",
+        suffix: " ON CONFLICT(\"endpoint_id\", \"group_id\") DO UPDATE SET \"last_seen_at\" = excluded.\"last_seen_at\", \"sort_order\" = excluded.\"sort_order\"",
+        cols: 4,
+        width: crate::bulk::ENDPOINT_WIDTH,
+    };
+    let mut sink = crate::bulk::BulkSink::new(&SPEC);
+    for eg in egs {
+        sink.push(
+            tx,
+            vec![
+                typed_i64(eg.endpoint_id.get()),
+                typed_text(&eg.group_id),
+                typed_i64(eg.last_seen_at),
+                TypedValue {
+                    value: eg
+                        .sort_order
+                        .map_or(Value::Null, |o| Value::I64(i64::from(o))),
+                    ty: db::Type::Integer(8),
+                },
+            ],
+        )
+        .await?;
     }
-    Ok(())
+    sink.finish(tx).await
 }
 
 #[cfg(test)]

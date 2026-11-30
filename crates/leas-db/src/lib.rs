@@ -26,6 +26,14 @@ pub use write_behind::{
     SourceBatch, SourcePatch, SourceSpec, WriteBehind,
 };
 
+pub(crate) mod bulk;
+/// Test-only observability of bounded prepared-cache misses.
+#[doc(hidden)]
+#[must_use]
+pub fn prepared_prepare_misses() -> usize {
+    driver::prepared_prepare_misses()
+}
+
 pub mod codec;
 pub mod database;
 pub mod driver;

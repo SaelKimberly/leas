@@ -671,14 +671,6 @@ const RANK_CHUNK: usize = 400;
 /// Column order the bulk insert writes (explicit so a schema reorder cannot
 /// silently mis-map values).
 ///
-/// `rank_weight` is a RAW column and IS listed here. `INSERT OR REPLACE`
-/// re-inserts the row, so any column missing from this list is reset to NULL
-/// on every single refresh — and a NULL there makes `profiles_anchor` fail
-/// rather than merely mis-sort, because the anchor binds each term's value back
-/// into a comparison.
-const RANK_COLUMNS: &str = "endpoint_id, rank_bin, rank_stab, rank_proven, rank_weight, \
-     rank_domain, rank_sub_domain, rank_addr, rank_newest_seen, rank_alive, band";
-
 /// Fill the ordering keys and heal stale ones. The table's DDL (and its
 /// indexes) now lives in `crate::schema::ddl`, run by the migration runner
 /// before this; this is the DATA half, once per open.
@@ -800,6 +792,14 @@ async fn scalar_i64(conn: &mut impl toasty::Executor, sql: &str) -> crate::Resul
         .unwrap_or(0))
 }
 
+/// Statement shape for the prepared rank write.
+const RANK_SPEC: crate::bulk::BulkSpec = crate::bulk::BulkSpec {
+    prefix: "/*leas:prepared*/ INSERT OR REPLACE INTO endpoint_rank (endpoint_id, rank_bin, rank_stab, rank_proven, rank_weight, rank_domain, rank_sub_domain, rank_addr, rank_newest_seen, rank_alive, band) VALUES ",
+    suffix: "",
+    cols: 11,
+    width: 100,
+};
+
 /// Upsert the rank rows on the caller's executor, one multi-row statement per
 /// chunk.
 ///
@@ -815,48 +815,56 @@ pub(crate) async fn write(
 ) -> crate::Result<usize> {
     let threshold = crate::models_toasty::now_epoch()
         - ACTIVE_TTL_SECS.load(std::sync::atomic::Ordering::Relaxed);
-    for chunk in ranks.chunks(RANK_CHUNK) {
-        let values = chunk
-            .iter()
-            .map(|row| {
-                let r = &row.rank;
-                let alive = i64::from(row.alive);
-                // `band` is a RAW column (not in the toasty model) and is
-                // written IN this tuple: `INSERT OR REPLACE` re-inserts the
-                // whole row, so a column the statement omits comes back NULL,
-                // and the old shape paid a second `UPDATE … SET band = CASE …`
-                // per chunk to restore it. That UPDATE rewrote every index
-                // entry of the chunk (`endpoint_rank_key_v2` starts with
-                // `band`): 5 000 rows measured 192–227 ms as two statements
-                // against 42–63 ms inline.
-                let band = match (r.newest_seen < threshold, alive) {
-                    (true, _) => 2,
-                    (false, 1) => 0,
-                    (false, _) => 1,
-                };
-                format!(
-                    "({},{},{},{},{},{},{},{},{},{},{band})",
-                    r.endpoint_id.get(),
-                    r.bin,
-                    r.stab,
-                    r.proven,
-                    row.weight.sql_literal(),
-                    crate::database::sql_lit(&r.domain),
-                    crate::database::sql_lit(&r.sub_domain),
-                    blob_lit(&r.addr),
-                    r.newest_seen,
-                    alive
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        toasty::sql::statement(format!(
-            "INSERT OR REPLACE INTO endpoint_rank ({RANK_COLUMNS}) VALUES {values}"
-        ))
-        .exec(conn)
+    let mut sink = crate::bulk::BulkSink::new(&RANK_SPEC);
+    for row in ranks {
+        let r = &row.rank;
+        let alive = i64::from(row.alive);
+        let band = match (r.newest_seen < threshold, alive) {
+            (true, _) => 2,
+            (false, 1) => 0,
+            (false, _) => 1,
+        };
+        sink.push(
+            conn,
+            vec![
+                i64_value(r.endpoint_id.get()),
+                i64_value(r.bin),
+                i64_value(r.stab),
+                i64_value(r.proven),
+                blob_value(&row.weight.to_be_bytes()),
+                text_value(&r.domain),
+                text_value(&r.sub_domain),
+                blob_value(&r.addr),
+                i64_value(r.newest_seen),
+                i64_value(alive),
+                i64_value(band),
+            ],
+        )
         .await?;
     }
+    sink.finish(conn).await?;
     Ok(ranks.len())
+}
+
+const fn i64_value(value: i64) -> toasty_core::driver::operation::TypedValue {
+    toasty_core::driver::operation::TypedValue {
+        value: Value::I64(value),
+        ty: toasty_core::schema::db::Type::Integer(8),
+    }
+}
+
+fn text_value(value: &str) -> toasty_core::driver::operation::TypedValue {
+    toasty_core::driver::operation::TypedValue {
+        value: Value::String(value.to_owned()),
+        ty: toasty_core::schema::db::Type::Text,
+    }
+}
+
+fn blob_value(value: &[u8]) -> toasty_core::driver::operation::TypedValue {
+    toasty_core::driver::operation::TypedValue {
+        value: Value::Bytes(value.to_vec()),
+        ty: toasty_core::schema::db::Type::Blob,
+    }
 }
 
 /// The raw facts the rank law needs, straight from the stored columns.
@@ -1312,17 +1320,6 @@ const fn as_i64(value: &Value) -> Option<i64> {
 }
 
 /// A `x'…'` BLOB literal for the packed address key.
-fn blob_lit(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(3 + bytes.len() * 2);
-    out.push_str("x'");
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{b:02x}");
-    }
-    out.push('\'');
-    out
-}
-
 fn as_blob(value: &Value) -> Option<Vec<u8>> {
     match value {
         Value::Bytes(b) => Some(b.clone()),
