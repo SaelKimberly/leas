@@ -250,7 +250,8 @@ mod mimalloc_alloc {
         /// alone left the 1 GiB arena `MADV_HUGEPAGE`d (measured on the real
         /// DB). The `.init_array` constructor is what makes the option hold;
         /// without it this reads the default here, because no test path calls
-        /// `configure` first.
+        /// `configure` first. Linux-only: the constructor and THP itself are.
+        #[cfg(target_os = "linux")]
         #[test]
         fn thp_is_disabled_before_mimalloc_init() {
             // SAFETY: `mi_option_get` takes an option index.
