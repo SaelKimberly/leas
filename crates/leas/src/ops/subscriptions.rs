@@ -43,9 +43,7 @@ pub fn start_edit_group(state: &mut AppState, group_id: &str) {
     };
     let update_interval_value = group.refresh_interval.map_or_else(
         || "1h".into(),
-        |mins| {
-            humantime::format_duration(std::time::Duration::from_secs(mins as u64 * 60)).to_string()
-        },
+        |mins| leas_config::format_duration(std::time::Duration::from_secs(mins as u64 * 60)),
     );
     let fields = vec![
         ("name".into(), group.name.clone().unwrap_or_default()),
@@ -81,7 +79,7 @@ pub async fn confirm_add_group(state: &mut AppState) {
         _ => return,
     };
     let interval: i64 = get_field(&fields, "update_interval")
-        .and_then(|v| humantime::parse_duration(&v).ok())
+        .and_then(|v| leas_config::parse_duration(&v).ok())
         .map_or(60, |d| (d.as_secs() / 60) as i64);
     let group = Group {
         id: uuid::Uuid::new_v4().to_string(),
@@ -143,7 +141,7 @@ pub async fn confirm_edit_group(state: &mut AppState) {
     group.url = get_field(&fields, "subscription_url");
     group.user_agent = get_field(&fields, "user_agent");
     let interval: i64 = get_field(&fields, "update_interval")
-        .and_then(|v| humantime::parse_duration(&v).ok())
+        .and_then(|v| leas_config::parse_duration(&v).ok())
         .map_or(60, |d| (d.as_secs() / 60) as i64);
     group.refresh_interval = Some(interval);
     if let Err(e) = state.db.upsert_group(&group).await {

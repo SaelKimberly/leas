@@ -516,14 +516,14 @@ fn build_config_fields(
 }
 
 /// One field's value off a config, formatted exactly as the form always
-/// showed it (humantime durations, empty string for `None`).
+/// showed it (human durations, empty string for `None`).
 fn config_value(config: &leas_config::AppConfig, section: SettingsSection, key: &str) -> String {
     use crate::SettingsSection::{Gui, Inbound, Logging, Mux, SpeedTest, SystemProxy, Tun};
     match (section, key) {
         (Gui, "language") => config.gui.language.clone(),
         (Gui, "theme") => config.theme_name.clone(),
         (Gui, "refresh_interval") => {
-            humantime::format_duration(*config.gui.refresh_interval_secs).to_string()
+            leas_config::format_duration(*config.gui.refresh_interval_secs)
         }
         (Inbound, "socks_port") => config.inbound.socks_port.to_string(),
         (Inbound, "http_port") => config.inbound.http_port.map_or_default(|p| p.to_string()),
@@ -560,10 +560,10 @@ fn config_value(config: &leas_config::AppConfig, section: SettingsSection, key: 
         (SpeedTest, "ping_url") => config.speed_test.ping_url.clone(),
         (SpeedTest, "ip_provider") => config.speed_test.ip_provider.to_string(),
         (SpeedTest, "tcp_timeout_secs") => {
-            humantime::format_duration(*config.speed_test.tcp_timeout_secs).to_string()
+            leas_config::format_duration(*config.speed_test.tcp_timeout_secs)
         }
         (SpeedTest, "real_ping_timeout_secs") => {
-            humantime::format_duration(*config.speed_test.real_ping_timeout_secs).to_string()
+            leas_config::format_duration(*config.speed_test.real_ping_timeout_secs)
         }
         (SpeedTest, "real_ping_retries") => config.speed_test.real_ping_retries.to_string(),
         (SpeedTest, "real_ping_concurrency") => config.speed_test.real_ping_concurrency.to_string(),
@@ -584,11 +584,11 @@ fn config_value(config: &leas_config::AppConfig, section: SettingsSection, key: 
         }
         (SpeedTest, "speed_test_retries") => config.speed_test.speed_test_retries.to_string(),
         (SpeedTest, "speed_test_min_duration") => {
-            humantime::format_duration(*config.speed_test.speed_test_min_duration).to_string()
+            leas_config::format_duration(*config.speed_test.speed_test_min_duration)
         }
         (SpeedTest, "speed_test_min_bytes") => config.speed_test.speed_test_min_bytes.to_string(),
         (SpeedTest, "speed_test_max_duration") => {
-            humantime::format_duration(*config.speed_test.speed_test_max_duration).to_string()
+            leas_config::format_duration(*config.speed_test.speed_test_max_duration)
         }
         (SpeedTest, "geoip_mode") => match config.geo.geoip_mode {
             leas_config::app_config::GeoIpMode::Dat => "dat",
@@ -597,9 +597,7 @@ fn config_value(config: &leas_config::AppConfig, section: SettingsSection, key: 
         .to_string(),
         (SpeedTest, "geo_auto_update") => config.geo.auto_update.to_string(),
         (SpeedTest, "geo_update_interval") => config.geo.update_interval_hours.to_string(),
-        (Logging, "log_ttl_secs") => {
-            humantime::format_duration(*config.logging.ttl_secs).to_string()
-        }
+        (Logging, "log_ttl_secs") => leas_config::format_duration(*config.logging.ttl_secs),
         (Logging, "log_to_file") => config.logging.log_to_file.to_string(),
         (Logging, "log_file_path") => config.logging.log_file_path.clone(),
         _ => String::new(),
@@ -670,7 +668,7 @@ fn apply_settings_fields(
                     ),
                 }
             }
-            if let Ok(d) = humantime::parse_duration(get_str("refresh_interval")) {
+            if let Ok(d) = leas_config::parse_duration(get_str("refresh_interval")) {
                 *state.config.gui.refresh_interval_secs = d;
             }
         }
@@ -719,10 +717,10 @@ fn apply_settings_fields(
             if let Ok(p) = get_str("ip_provider").parse::<IpProvider>() {
                 state.config.speed_test.ip_provider = p;
             }
-            if let Ok(d) = humantime::parse_duration(get_str("tcp_timeout_secs")) {
+            if let Ok(d) = leas_config::parse_duration(get_str("tcp_timeout_secs")) {
                 *state.config.speed_test.tcp_timeout_secs = d;
             }
-            if let Ok(d) = humantime::parse_duration(get_str("real_ping_timeout_secs")) {
+            if let Ok(d) = leas_config::parse_duration(get_str("real_ping_timeout_secs")) {
                 *state.config.speed_test.real_ping_timeout_secs = d;
             }
             if let Ok(v) = get_str("real_ping_retries").parse::<u32>() {
@@ -751,13 +749,13 @@ fn apply_settings_fields(
             if let Ok(v) = get_str("speed_test_retries").parse::<u32>() {
                 state.config.speed_test.speed_test_retries = v;
             }
-            if let Ok(d) = humantime::parse_duration(get_str("speed_test_min_duration")) {
+            if let Ok(d) = leas_config::parse_duration(get_str("speed_test_min_duration")) {
                 *state.config.speed_test.speed_test_min_duration = d;
             }
             if let Ok(v) = get_str("speed_test_min_bytes").parse::<u64>() {
                 state.config.speed_test.speed_test_min_bytes = v;
             }
-            if let Ok(d) = humantime::parse_duration(get_str("speed_test_max_duration")) {
+            if let Ok(d) = leas_config::parse_duration(get_str("speed_test_max_duration")) {
                 *state.config.speed_test.speed_test_max_duration = d;
             }
             let old_geoip_mode = state.config.geo.geoip_mode;
@@ -782,7 +780,7 @@ fn apply_settings_fields(
         // Dns, Routing and RouteProbes are handled separately (DB-backed)
         Dns | Routing | crate::SettingsSection::RouteProbes => {}
         Logging => {
-            if let Ok(d) = humantime::parse_duration(get_str("log_ttl_secs")) {
+            if let Ok(d) = leas_config::parse_duration(get_str("log_ttl_secs")) {
                 *state.config.logging.ttl_secs = d;
             }
             state.config.logging.log_to_file = get_str("log_to_file") == "true";

@@ -157,9 +157,8 @@ leas-tls = { path = "crates/leas-tls", version = "0.1.0" }
 tracing = { version = "0.1.44" }
 
 # ============ Time / Duration Parsing ============
-humantime = "2.4.0"
 url = "2.5.8"
-jiff = "0.2.38"
+jiff = "1.0.3"
 
 # ============ ORM (Turso backend only — no other drivers enabled) ============
 toasty = { version = "0.11", default-features = false }

@@ -1019,16 +1019,12 @@ fn copy_to_clipboard(state: &mut AppState, text: String) {
 }
 
 fn fmt_ts(ts_nanos: i64) -> String {
-    let secs = if ts_nanos >= 0 {
-        ts_nanos / 1_000_000_000
-    } else {
-        (ts_nanos - 999_999_999) / 1_000_000_000
-    };
-    let sub_nanos = ts_nanos.rem_euclid(1_000_000_000) as u32;
-    chrono::DateTime::from_timestamp(secs, sub_nanos).map_or_else(
-        || format!("{}s", ts_nanos / 1_000_000_000),
-        |dt| dt.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
-    )
+    jiff::Timestamp::from_nanosecond(i128::from(ts_nanos))
+        .ok()
+        .map_or_else(
+            || format!("{}s", ts_nanos / 1_000_000_000),
+            |ts| ts.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+        )
 }
 
 #[cfg(test)]
@@ -1037,6 +1033,16 @@ mod tests {
     use std::sync::Arc;
 
     use leas_config::AppConfig;
+
+    #[test]
+    fn fmt_ts_renders_utc_milliseconds() {
+        assert_eq!(
+            fmt_ts(1_700_000_000_123_456_789),
+            "2023-11-14T22:13:20.123Z"
+        );
+        assert_eq!(fmt_ts(-1), "1969-12-31T23:59:59.999Z");
+        assert_eq!(fmt_ts(0), "1970-01-01T00:00:00.000Z");
+    }
 
     fn make_line(s: &str) -> crate::LogLine {
         crate::LogLine {

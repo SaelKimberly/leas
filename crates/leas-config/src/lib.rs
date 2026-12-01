@@ -19,7 +19,7 @@ pub use app_config::{
     AppConfig, GuiConfig, InboundConfig, LogConfig, MuxConfig, ParsingSettings, PurgatoryConfig,
     SystemProxyConfig, TunConfig,
 };
-pub use duration_or_secs::DurationOrSecs;
+pub use duration_or_secs::{DurationOrSecs, format_duration, parse_duration};
 pub use geo_dataset::GeoDataset;
 pub use geo_ruleset::{GeoCountry, RulesetMode};
 pub use import_export::{ValidationSettings, ValidationSummary, profile_user_id};

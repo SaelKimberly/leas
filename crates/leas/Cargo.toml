@@ -77,8 +77,6 @@ uuid.workspace = true
 # ============ Logging ============
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "registry", "json"] }
-chrono = { version = "0.4.45" }
-humantime.workspace = true
 url.workspace = true
 parking_lot.workspace = true
 # Sniffer pane: inline host keys and the allocation-free snapshot row list

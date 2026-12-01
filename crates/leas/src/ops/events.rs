@@ -50,7 +50,7 @@ fn same_local_day(a: i64, b: i64) -> bool {
     let tz = jiff::tz::TimeZone::system();
     let date = |secs: i64| {
         leas_db::models::from_epoch(secs)
-            .to_zoned(tz.clone())
+            .to_zoned_datetime(tz.clone())
             .date()
     };
     date(a) == date(b)

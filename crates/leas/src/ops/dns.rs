@@ -406,10 +406,9 @@ pub fn start_edit_source(state: &mut AppState, source_id: &str) {
     let interval = source.refresh_interval.map_or_else(
         || "24h".to_string(),
         |minutes| {
-            humantime::format_duration(std::time::Duration::from_secs(
+            leas_config::format_duration(std::time::Duration::from_secs(
                 u64::try_from(minutes).unwrap_or(0) * 60,
             ))
-            .to_string()
         },
     );
     state.mode = crate::AppMode::GroupForm {
@@ -438,7 +437,7 @@ fn canonical_url(raw: &str) -> Result<String, String> {
 
 fn interval_minutes(fields: &[(String, String)]) -> i64 {
     crate::get_field(fields, "update_interval")
-        .and_then(|value| humantime::parse_duration(&value).ok())
+        .and_then(|value| leas_config::parse_duration(&value).ok())
         .map_or(24 * 60, |duration| (duration.as_secs() / 60) as i64)
 }
 

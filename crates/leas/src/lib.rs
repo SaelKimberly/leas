@@ -141,7 +141,7 @@ pub fn get_field(fields: &[(String, String)], key: &str) -> Option<String> {
 #[must_use]
 pub fn format_ts(secs: i64) -> String {
     leas_db::models::from_epoch(secs)
-        .to_zoned(jiff::tz::TimeZone::system())
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
         .strftime("%Y-%m-%d %H:%M:%S")
         .to_string()
 }
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(&s[16..17], ":");
         let parsed = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", &s)
             .expect("parse format_ts output")
-            .to_zoned(jiff::tz::TimeZone::system())
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
             .expect("local zoned conversion")
             .timestamp();
         assert_eq!(

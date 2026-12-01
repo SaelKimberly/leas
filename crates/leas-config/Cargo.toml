@@ -22,7 +22,7 @@ thiserror.workspace = true
 dirs.workspace = true
 
 # ============ Time / Duration Parsing ============
-humantime.workspace = true
+jiff.workspace = true
 
 # ============ Encoding ============
 base64-simd.workspace = true

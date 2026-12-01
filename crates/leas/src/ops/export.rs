@@ -114,12 +114,15 @@ pub async fn run_export(
 }
 
 fn header(scope: ExportScope, candidate_count: u64) -> String {
-    let offset = chrono::FixedOffset::east_opt(3 * 60 * 60).expect("Moscow offset");
-    let now = chrono::Utc::now().with_timezone(&offset);
+    header_at(jiff::Timestamp::now(), scope, candidate_count)
+}
+
+fn header_at(now: jiff::Timestamp, scope: ExportScope, candidate_count: u64) -> String {
+    let now = now.to_zoned_datetime(jiff::tz::TimeZone::fixed(jiff::tz::Offset::constant(3)));
     format!(
         "# profile-title: leas export • {}\n# profile-update-interval: 1\n# Date/Time: {} (Moscow)\n# Количество: {}\n\n",
         scope.title(),
-        now.format("%Y-%m-%d / %H:%M"),
+        now.strftime("%Y-%m-%d / %H:%M"),
         candidate_count
     )
 }
@@ -238,7 +241,7 @@ pub fn default_export_path(scope: ExportScope) -> PathBuf {
     PathBuf::from(format!(
         "./leas-export-{}-{}",
         scope.title().to_ascii_lowercase(),
-        chrono::Local::now().format("%Y%m%d-%H%M")
+        jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M")
     ))
 }
 
@@ -258,6 +261,17 @@ mod tests {
         assert!(text.contains("# profile-update-interval: 1"));
         assert!(text.contains(" (Moscow)"));
         assert!(text.contains("# Количество: 7\n\n"));
+    }
+
+    #[test]
+    fn header_renders_the_moscow_instant() {
+        // 1_700_000_000 = 2023-11-14T22:13:20Z; +3 h crosses midnight.
+        let text = header_at(
+            jiff::Timestamp::from_second(1_700_000_000).expect("valid ts"),
+            ExportScope::Full,
+            7,
+        );
+        assert!(text.contains("# Date/Time: 2023-11-15 / 01:13 (Moscow)"));
     }
 
     #[test]

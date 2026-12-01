@@ -6,39 +6,16 @@
 
 [advisories]
 
-# RUSTSEC-2023-0071 (rsa 0.10.0-rc.18, Marvin Attack): reachable only via
-# toasty's optional `mysql` driver (toasty-driver-mysql → sqlx-mysql), which
-# no workspace member enables — this project is SQLite/turso-only. The chain
-# sits in Cargo.lock as an unactivated optional resolution; no fixed rsa
-# release exists. Ignored as unreachable, re-evaluate when toasty/sqlx bump.
+# One documented exception; every other advisory the lockfile carries must
+# stay visible.
 ignore = [
-    # rsa: see below.
-    "RUSTSEC-2023-0071",
-    # libsqlite3-sys 0.38.2 (CVE-2026-119375, fixed in 0.39): enters only through
-    # toasty's optional `sqlite` driver (toasty-driver-sqlite → rusqlite →
-    # libsqlite3-sys), and no workspace member enables that driver — the global
-    # database is turso. `cargo tree -i libsqlite3-sys` prints nothing for the
-    # built graph, so no bundled SQLite is ever compiled or called. Re-evaluate
-    # when rusqlite (or toasty) moves to libsqlite3-sys 0.39.
-    "RUSTSEC-2026-0459",
+    # chrono (RUSTSEC-2026-0543, unmaintained): the workspace's direct edge is
+    # gone, but turso_core 0.9.0-pre.6 still depends on it unconditionally.
+    # No workspace bump removes it — re-evaluate on the next turso pin.
+    "RUSTSEC-2026-0543",
 ]
 informational_warnings = ["unmaintained", "unsound", "notice"]
 severity_threshold = "low"
-
-# Reachable but unactionable from this workspace — deliberately NOT in
-# `ignore`, so they keep showing up in the warning list instead of being
-# hidden. A third-party pin, not on a path this app drives:
-#
-# (The lru 0.16.4 / RUSTSEC-2026-0253 entry that used to live here is gone:
-# it arrived only through turso's `fts` feature → tantivy → lru 0.16, and that
-# feature is no longer enabled — see the turso pin in crates/leas-db/Cargo.toml.)
-#
-# - rustls-pemfile 2.2.0, RUSTSEC-2025-0134 (unmaintained; superseded by
-#   rustls-pki-types' PEM support). Same class as the `rsa` entry above: it
-#   enters only through toasty's optional postgresql driver
-#   (toasty-driver-postgresql → tokio-postgres → rustls-pemfile), and no
-#   workspace member enables that driver — this project is SQLite/turso-only.
-#   It disappears with the driver chain, not with a bump.
 
 [database]
 fetch = true

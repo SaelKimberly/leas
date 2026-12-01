@@ -1589,7 +1589,7 @@ async fn handle_form_key(state: &mut AppState, key: &KeyEvent) {
                                 .insert(field_defs[i].0.to_string(), "Invalid URL".to_string());
                         }
                     }
-                    "Duration" if humantime::parse_duration(val).is_err() => {
+                    "Duration" if leas_config::parse_duration(val).is_err() => {
                         form_errors.insert(
                             field_defs[i].0.to_string(),
                             "Invalid duration — use e.g. '5s', '1h30m'".to_string(),
