@@ -57,14 +57,6 @@ The rules a change must not break, one numbered entry each, with the code or ADR
 
 32. **The tracer's cost is the stack walk, and its artifacts are self-describing.** In `leas-memtrace`, `attribute` probes the `ip → module` cache **while** capturing frames, so a hit costs the depth to the first workspace frame instead of `MAX_FRAMES`; a first sight re-walks the full stack in a second pass because the folded path is the only depth-dependent output, and the second pass must contain the frame the first resolved on (a stack interrupted between passes falls back to the first prefix). `FRAMES_WALKED`/`ATTRIBUTED` are in every artifact, and the mean divides by **attributed** allocations, never by all of them. Artifacts carry `schema`, `rev` (build-stamped, `-dirty` for an edited tree), `allocator`, `fold` mode and caller metadata (`start_with`), so `memtrace compare` can refuse runs that are not comparable; `LEAS_MEM_TRACE_INTERVAL_SECS` leaves `tick-N` artifacts for a run that never reaches its exit boundary. Owner: `crates/leas-memtrace`; plan `docs/aegis/plans/2026-11-13-memtrace-improvements.md`, runbook `docs/guides/tracing.md`.
 
-34. **Allocator options that shape the arena are set before mimalloc initialises.**
-    `alloc.rs` cannot fix a THP-flagging arena from `main`: mimalloc allocates (and
-    madvises its 1 GiB arena) during startup before `main` runs, so `configure()` only
-    governs later growth. A Linux `.init_array` constructor applies `allow_thp=0` first;
-    mimalloc's own init then issues `PR_SET_THP_DISABLE`. `mi_collect` is per-theap, so
-    `release_freed_heap()` returns the calling worker's pages only — the residual is
-    bounded and does not accumulate (28 MiB at peak, 2 MiB after a settle, across 22
-    workers). Record: `docs/research/2026-12-01-long-session-rss-audit.md`.
 33. **An L3 outbound owns a userspace stack and one shared device.** `WireGuard` keeps
     `ConnectShape::DeviceTunnel` and `inbound::outbound::dial` routes it to
     `protocol::wireguard::pool`, never to `protocol::connect`; the pool keys a `smoltcp 0.14`
@@ -75,3 +67,11 @@ The rules a change must not break, one numbered entry each, with the code or ADR
     resolves its own target names, and the local resolver is used only when no configured
     resolver answered inside `RESOLVER_ALIVE_WINDOW` (600 s). ADR 0019; spec
     `docs/aegis/specs/2026-11-26-wireguard-native-design.md`.
+34. **Allocator options that shape the arena are set before mimalloc initialises.**
+    `alloc.rs` cannot fix a THP-flagging arena from `main`: mimalloc allocates (and
+    madvises its 1 GiB arena) during startup before `main` runs, so `configure()` only
+    governs later growth. A Linux `.init_array` constructor applies `allow_thp=0` first;
+    mimalloc's own init then issues `PR_SET_THP_DISABLE`. `mi_collect` is per-theap, so
+    `release_freed_heap()` returns the calling worker's pages only — the residual is
+    bounded and does not accumulate (28 MiB at peak, 2 MiB after a settle, across 22
+    workers). Record: `docs/research/2026-12-01-long-session-rss-audit.md`.
