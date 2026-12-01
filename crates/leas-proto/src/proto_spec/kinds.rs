@@ -358,17 +358,27 @@ impl TransportType {
     ///
     /// Accepts both spellings; the wire form stays the canonical output.
     #[must_use]
-    pub fn from_db_label(label: &str) -> Option<Self> {
-        match label.to_ascii_lowercase().as_str() {
-            "tcp" => Some(Self::Tcp),
-            "ws" => Some(Self::Ws),
-            "grpc" => Some(Self::Grpc),
-            "http" => Some(Self::Http),
-            "quic" => Some(Self::Quic),
-            "kcp" => Some(Self::Kcp),
-            "httpupgrade" | "http_upgrade" => Some(Self::HttpUpgrade),
-            "xhttp" | "x_http" => Some(Self::XHttp),
-            _ => None,
+    pub const fn from_db_label(label: &str) -> Option<Self> {
+        if label.eq_ignore_ascii_case("tcp") {
+            Some(Self::Tcp)
+        } else if label.eq_ignore_ascii_case("ws") {
+            Some(Self::Ws)
+        } else if label.eq_ignore_ascii_case("grpc") {
+            Some(Self::Grpc)
+        } else if label.eq_ignore_ascii_case("http") {
+            Some(Self::Http)
+        } else if label.eq_ignore_ascii_case("quic") {
+            Some(Self::Quic)
+        } else if label.eq_ignore_ascii_case("kcp") {
+            Some(Self::Kcp)
+        } else if label.eq_ignore_ascii_case("httpupgrade")
+            || label.eq_ignore_ascii_case("http_upgrade")
+        {
+            Some(Self::HttpUpgrade)
+        } else if label.eq_ignore_ascii_case("xhttp") || label.eq_ignore_ascii_case("x_http") {
+            Some(Self::XHttp)
+        } else {
+            None
         }
     }
 }
@@ -378,16 +388,24 @@ impl std::str::FromStr for TransportType {
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         // The wire spellings only — a share URL is never `x_http`.
-        match s.to_ascii_lowercase().as_str() {
-            "tcp" => Ok(Self::Tcp),
-            "ws" => Ok(Self::Ws),
-            "grpc" => Ok(Self::Grpc),
-            "http" => Ok(Self::Http),
-            "quic" => Ok(Self::Quic),
-            "kcp" => Ok(Self::Kcp),
-            "httpupgrade" => Ok(Self::HttpUpgrade),
-            "xhttp" => Ok(Self::XHttp),
-            _ => Err(()),
+        if s.eq_ignore_ascii_case("tcp") {
+            Ok(Self::Tcp)
+        } else if s.eq_ignore_ascii_case("ws") {
+            Ok(Self::Ws)
+        } else if s.eq_ignore_ascii_case("grpc") {
+            Ok(Self::Grpc)
+        } else if s.eq_ignore_ascii_case("http") {
+            Ok(Self::Http)
+        } else if s.eq_ignore_ascii_case("quic") {
+            Ok(Self::Quic)
+        } else if s.eq_ignore_ascii_case("kcp") {
+            Ok(Self::Kcp)
+        } else if s.eq_ignore_ascii_case("httpupgrade") {
+            Ok(Self::HttpUpgrade)
+        } else if s.eq_ignore_ascii_case("xhttp") {
+            Ok(Self::XHttp)
+        } else {
+            Err(())
         }
     }
 }
@@ -441,11 +459,14 @@ impl std::str::FromStr for SecurityType {
     type Err = ();
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_ascii_lowercase().as_str() {
-            "none" => Ok(Self::None),
-            "tls" => Ok(Self::Tls),
-            "reality" => Ok(Self::Reality),
-            _ => Err(()),
+        if s.eq_ignore_ascii_case("none") {
+            Ok(Self::None)
+        } else if s.eq_ignore_ascii_case("tls") {
+            Ok(Self::Tls)
+        } else if s.eq_ignore_ascii_case("reality") {
+            Ok(Self::Reality)
+        } else {
+            Err(())
         }
     }
 }
@@ -557,6 +578,25 @@ mod tests {
             assert_eq!(kind.as_str(), expected, "as_str mismatch for {kind:?}");
             assert_eq!(kind.to_string(), expected, "Display mismatch for {kind:?}");
         }
+    }
+
+    #[test]
+    fn transport_db_label_is_case_insensitive_and_takes_both_aliases() {
+        assert_eq!(
+            TransportType::from_db_label("TCP"),
+            Some(TransportType::Tcp)
+        );
+        assert_eq!(
+            TransportType::from_db_label("HTTP_UPGRADE"),
+            Some(TransportType::HttpUpgrade)
+        );
+        assert_eq!(
+            TransportType::from_db_label("X_Http"),
+            Some(TransportType::XHttp)
+        );
+        // FromStr keeps the wire spelling only.
+        assert_eq!("http_upgrade".parse::<TransportType>(), Err(()));
+        assert_eq!(TransportType::from_db_label("reality"), None);
     }
 
     #[test]

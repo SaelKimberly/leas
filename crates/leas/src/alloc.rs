@@ -212,11 +212,50 @@ mod mimalloc_alloc {
         unsafe { mi_collect(true) };
     }
 
+    /// Apply the THP option before mimalloc's own initialisation.
+    ///
+    /// mimalloc reads `allow_thp` when it initialises — on the process's first
+    /// allocation, which precedes `main` — and reserves (and `MADV_HUGEPAGE`s)
+    /// its 1 GiB arena at that point. [`configure`] therefore runs too late for
+    /// this one option: measured on the real DB, the code path alone left the
+    /// arena `hg` (2 MiB fault granularity, hundreds of MiB of THP over a long
+    /// session) while `MIMALLOC_ALLOW_THP=0` cleared it. A constructor runs
+    /// before the Rust runtime allocates, so it can still steer initialisation.
+    #[cfg(target_os = "linux")]
+    mod preinit {
+        use super::{MI_OPTION_ALLOW_THP, mi_option_set};
+
+        extern "C" fn disable_thp() {
+            // SAFETY: `mi_option_set` takes an index and an integer, takes no
+            // pointers, and is safe before init — it writes the option table and
+            // marks the option initialized, so the later init keeps the value.
+            // The constructor runs single-threaded before `main`.
+            unsafe { mi_option_set(MI_OPTION_ALLOW_THP, 0) };
+        }
+
+        #[used]
+        #[unsafe(link_section = ".init_array")]
+        static INIT: extern "C" fn() = disable_thp;
+    }
+
     #[cfg(test)]
     mod tests {
         unsafe extern "C" {
             /// mimalloc's `mi_option_get(option)` — the read-back the pin needs.
             fn mi_option_get(option: i32) -> std::ffi::c_long;
+        }
+
+        /// The THP option must be applied BEFORE mimalloc initialises: the
+        /// runtime's first allocation precedes `main`, so [`super::configure`]
+        /// alone left the 1 GiB arena `MADV_HUGEPAGE`d (measured on the real
+        /// DB). The `.init_array` constructor is what makes the option hold;
+        /// without it this reads the default here, because no test path calls
+        /// `configure` first.
+        #[test]
+        fn thp_is_disabled_before_mimalloc_init() {
+            // SAFETY: `mi_option_get` takes an option index.
+            let value = unsafe { mi_option_get(super::MI_OPTION_ALLOW_THP) };
+            assert_eq!(value, 0, "allow_thp must already be 0 at test start");
         }
 
         /// The C option API takes enum values as plain `int`s; they are only

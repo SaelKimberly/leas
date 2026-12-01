@@ -1224,9 +1224,7 @@ pub(crate) async fn refresh(
         };
         links.entry(endpoint_id).or_default().push(RankLink {
             protocol_id,
-            error_kind: field(2)
-                .and_then(as_text)
-                .and_then(|k| parse_error_kind(&k)),
+            error_kind: field(2).and_then(as_text).and_then(parse_error_kind),
             measured,
             delay,
             seen_secs: field(5).and_then(as_i64).unwrap_or(0),
@@ -1245,10 +1243,10 @@ pub(crate) async fn refresh(
             // known stack, so it sorts as "worst" — the same value an
             // un-refreshed endpoint carries, never a silent average.
             weight: weight_from_discriminators(
-                field(10).and_then(as_text).as_deref(),
-                field(11).and_then(as_text).as_deref(),
-                field(12).and_then(as_text).as_deref(),
-                field(13).and_then(as_text).as_deref(),
+                field(10).and_then(as_text),
+                field(11).and_then(as_text),
+                field(12).and_then(as_text),
+                field(13).and_then(as_text),
             ),
         });
     }
@@ -1295,8 +1293,8 @@ async fn load_raw_endpoints(
         let Some(id) = field(0).and_then(as_i64) else {
             continue;
         };
-        let domain = field(1).and_then(as_text).unwrap_or_default();
-        let sub_domain = field(2).and_then(as_text).unwrap_or_default();
+        let domain = field(1).and_then(as_text).unwrap_or_default().to_owned();
+        let sub_domain = field(2).and_then(as_text).unwrap_or_default().to_owned();
         let addr = field(3).and_then(as_blob).unwrap_or_default();
         let has_address = field(4).and_then(as_i64).unwrap_or(0) != 0;
         out.insert(
@@ -1327,9 +1325,9 @@ fn as_blob(value: &Value) -> Option<Vec<u8>> {
     }
 }
 
-fn as_text(value: &Value) -> Option<String> {
+fn as_text(value: &Value) -> Option<&str> {
     match value {
-        Value::String(s) => Some(s.clone()),
+        Value::String(s) => Some(s),
         _ => None,
     }
 }

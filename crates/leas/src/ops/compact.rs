@@ -36,15 +36,24 @@ const SCAN_PAGE_SIZE: usize = 5_000;
 /// bound only caps pathological growth.
 const MAX_PASSES: usize = 5;
 
-/// Walk the whole table once, collecting rows with their addresses. The scan
-/// meter's `total` is known after the first page (the filtered total); `done`
-/// counts rows read.
-async fn load_all_rows(
+/// Walk the whole table once, page by page, handing each OWNED page to
+/// `sink`. The scan meter's `total` is known after the first page (the
+/// filtered total); `done` counts rows read.
+///
+/// A caller that needs only a distilled subset hands rows to the sink as they
+/// arrive instead of collecting the page — `load_all_rows` below keeps the
+/// whole table for the merge planner, while the DNS retry filters page by page
+/// (holding all 80k+ rows for its whole lookup wait measured ~197 MB live).
+async fn walk_all_rows<F>(
     db: &Arc<leas_db::Database>,
     purgatory_ttl_secs: i64,
     error_ttl_hours: Option<i64>,
     scan: Option<&crate::types::PhaseMeters>,
-) -> Result<Vec<EndpointRow>, leas_db::DatabaseError> {
+    mut sink: F,
+) -> Result<(), leas_db::DatabaseError>
+where
+    F: FnMut(Vec<EndpointRow>),
+{
     let mut load = crate::ops::profiles::ProfilesLoad {
         // The command walks the WHOLE table regardless of the tab's view or
         // the user's search — unfiltered by definition.
@@ -59,9 +68,9 @@ async fn load_all_rows(
         group_id: None,
     };
 
-    let mut rows = Vec::new();
+    let mut offset = 0usize;
     loop {
-        load.offset = rows.len();
+        load.offset = offset;
         let (page, meta) = crate::ops::profiles::load_profiles_rows(db, &load).await?;
         let count = page.len();
         if count == 0 {
@@ -69,15 +78,31 @@ async fn load_all_rows(
         }
         if let Some(scan) = scan {
             scan.total.store(meta.total as u32, Ordering::Relaxed);
-            scan.done
-                .store(rows.len() as u32 + count as u32, Ordering::Relaxed);
+            scan.done.store((offset + count) as u32, Ordering::Relaxed);
         }
-        let done = load.offset + count >= meta.total as usize;
-        rows.extend(page);
+        let done = offset + count >= meta.total as usize;
+        sink(page);
+        offset += count;
         if done {
             break;
         }
     }
+    Ok(())
+}
+
+/// Walk the whole table once, collecting rows with their addresses. Only the
+/// merge planner needs this; the DNS retry uses `walk_all_rows` directly.
+async fn load_all_rows(
+    db: &Arc<leas_db::Database>,
+    purgatory_ttl_secs: i64,
+    error_ttl_hours: Option<i64>,
+    scan: Option<&crate::types::PhaseMeters>,
+) -> Result<Vec<EndpointRow>, leas_db::DatabaseError> {
+    let mut rows = Vec::new();
+    walk_all_rows(db, purgatory_ttl_secs, error_ttl_hours, scan, |page| {
+        rows.extend(page);
+    })
+    .await?;
     Ok(rows)
 }
 
@@ -417,34 +442,37 @@ pub fn spawn_dns_retry(state: &mut AppState) {
     let scan = meters.scan.clone();
     let name = meters.name.clone();
     tokio::spawn(async move {
-        let rows = match load_all_rows(
+        // Filter inside the scan: the retry only needs the (id, host, sni)
+        // tuples, and keeping the whole table alive for the lookup wait cost
+        // ~197 MB of live heap on the reference feed.
+        let mut targets: Vec<(i64, String, Option<String>)> = Vec::new();
+        let scanned = walk_all_rows(
             &db,
             purgatory_ttl_secs,
             error_ttl_hours,
             Some(scan.as_ref()),
-        )
-        .await
-        {
-            Ok(rows) => rows,
-            Err(e) => {
-                // A DNS-retry task is ended by `MaintenanceDone`; reporting
-                // `CompactFinished` left the scheduler's running task in place
-                // and wedged the queue for the session (issue 021).
-                tracing::warn!(%e, "DNS retry scan failed");
-                if let Some(tx) = &tx {
-                    let _ = tx.try_send(crate::types::CoreEvent::MaintenanceDone);
+            |page| {
+                for row in page {
+                    if row.endpoint.is_dns() && row.resolved_ips.is_empty() {
+                        let host = row.endpoint.dns_name();
+                        if !host.is_empty() {
+                            targets.push((row.endpoint.id.get(), host, row_sni(&row)));
+                        }
+                    }
                 }
-                return;
+            },
+        )
+        .await;
+        if let Err(e) = scanned {
+            // A DNS-retry task is ended by `MaintenanceDone`; reporting
+            // `CompactFinished` left the scheduler's running task in place
+            // and wedged the queue for the session (issue 021).
+            tracing::warn!(%e, "DNS retry scan failed");
+            if let Some(tx) = &tx {
+                let _ = tx.try_send(crate::types::CoreEvent::MaintenanceDone);
             }
-        };
-        let targets: Vec<(i64, String, Option<String>)> = rows
-            .iter()
-            .filter(|row| row.endpoint.is_dns() && row.resolved_ips.is_empty())
-            .filter_map(|row| {
-                let host = row.endpoint.dns_name();
-                (!host.is_empty()).then(|| (row.endpoint.id.get(), host, row_sni(row)))
-            })
-            .collect();
+            return;
+        }
         // Distinct leader lookups = distinct shared-host keys + one per
         // unresolvable name (those bypass the dedup by construction).
         let mut keys: std::collections::HashSet<String> = std::collections::HashSet::new();
