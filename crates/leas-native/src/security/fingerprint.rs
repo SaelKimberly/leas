@@ -104,7 +104,25 @@ pub fn parse_fingerprint_id(s: &str) -> Result<FingerprintId, NativeError> {
 pub fn resolve_fingerprint(s: Option<&str>) -> (Option<FingerprintId>, bool) {
     match s {
         None | Some("" | "unsafe") => (None, false),
-        Some(id) => parse_fingerprint_id(id).map_or((None, true), |fp| (Some(fp), false)),
+        Some(id) => fingerprint_id(id).map_or((None, true), |fp| (Some(fp), false)),
+    }
+}
+
+/// Allocation-free [`parse_fingerprint_id`] for labels and display cells.
+///
+/// The error form formats the offending value; a display row whose `fp` the
+/// roster does not know would pay that `String` on every dirty tick.
+#[must_use]
+pub fn fingerprint_id(s: &str) -> Option<FingerprintId> {
+    match s {
+        "chrome" => Some(FingerprintId::Chrome),
+        "chrome-randomized" | "randomized" => Some(FingerprintId::ChromeRandomized),
+        "firefox" => Some(FingerprintId::Firefox),
+        "safari" => Some(FingerprintId::Safari),
+        "edge" => Some(FingerprintId::Edge),
+        "ios" => Some(FingerprintId::Ios),
+        "random" => Some(FingerprintId::Random),
+        _ => None,
     }
 }
 

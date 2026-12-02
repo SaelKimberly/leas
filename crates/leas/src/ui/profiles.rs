@@ -12,6 +12,7 @@ use crate::ui::widgets::data_table::{
     Column, ColumnWidth, DataTable, DataTableRow, DataTableState,
 };
 use crate::{AppState, EndpointRow, format_relative_ts, format_ts, iso_to_flag};
+use std::fmt::Write as _;
 
 // ── Display-row cache (part-2 runtime bounds) ────────────────────────────
 //
@@ -113,6 +114,7 @@ const PANEL_INNER_W: usize = 123;
 
 /// One row of the expanded per-protocol sub-table inside an endpoint panel.
 #[derive(Clone)]
+#[cfg_attr(test, derive(PartialEq, Debug))]
 struct PanelRow {
     /// "●" for the active protocol, "○" otherwise.
     marker: String,
@@ -142,6 +144,7 @@ struct PanelRow {
 /// display-row cache's hit path. `pub` because the cache (and thus this row
 /// type) lives on the crate-`pub` `AppState`.
 #[derive(Clone)]
+#[cfg_attr(test, derive(PartialEq, Debug))]
 pub struct DisplayRowData {
     indicator: String,
     indicator_fg: Style,
@@ -206,6 +209,51 @@ pub struct DisplayRowData {
     panel_ips: String,
     panel_resolve_hint: bool,
     panel_rows: Vec<PanelRow>,
+}
+
+impl Default for DisplayRowData {
+    fn default() -> Self {
+        Self {
+            indicator: String::new(),
+            indicator_fg: Style::default(),
+            inbound_flag: String::new(),
+            address_str: String::new(),
+            port_str: String::new(),
+            white_str: String::new(),
+            protocol_str: String::new(),
+            config_str: String::new(),
+            test_str: String::new(),
+            test_style: Style::default(),
+            fast_str: String::new(),
+            fast_style: Style::default(),
+            auth_str: String::new(),
+            auth_style: Style::default(),
+            stab_str: String::new(),
+            stab_style: Style::default(),
+            streak_str: String::new(),
+            streak_style: Style::default(),
+            speed_str: String::new(),
+            speed_style: Style::default(),
+            outbound_addr: String::new(),
+            outbound_flag: String::new(),
+            expand_prefix: ' ',
+            expanded: false,
+            row_style: Style::default(),
+            address_style: Style::default(),
+            port_style: Style::default(),
+            white_style: Style::default(),
+            protocol_style: Style::default(),
+            config_style: Style::default(),
+            border_style: Style::default(),
+            prefix_style: Style::default(),
+            panel_selected_style: Style::default(),
+            panel_header_style: Style::default(),
+            panel_selected: None,
+            panel_ips: String::new(),
+            panel_resolve_hint: false,
+            panel_rows: Vec::new(),
+        }
+    }
 }
 
 impl DataTableRow for DisplayRowData {
@@ -556,54 +604,29 @@ const TEST_BAD_MS: i32 = 1000;
 /// Precedence follows the tier model (decision 16): real-err (3) ranks above
 /// fast-err (4) — when both marker classes are present the deeper real check
 /// wins — and DNS-unresolved (5) is the deepest, so `[name]` beats both.
-fn compute_test_cell(row: &EndpointRow, resolved: bool, theme: &opaline::Theme) -> (String, Style) {
+fn write_test_cell(
+    out: &mut String,
+    row: &EndpointRow,
+    resolved: bool,
+    representative: Option<usize>,
+    theme: &opaline::Theme,
+) -> Style {
     use leas_db::models::ProfileErr;
-    let representative = row
-        .representative_link_index(!resolved)
-        .and_then(|i| row.links.get(i));
+    let representative = representative.and_then(|i| row.links.get(i));
     let representative_error = representative.and_then(|l| l.error.as_ref());
-    // A "not testable by the native engine" marker is a STATUS, not a failed
-    // measurement, so it outranks a stored delay (see `test_cell_content`).
     let untestable = representative_error.is_some_and(crate::ops::ping::is_untestable_marker);
-    // A purge verdict is a STATUS too, and the same precedence applies: the
-    // delay a purged link still carries is the phase-1 result of a row the
-    // classifier has already judged (spec §9). Reachable only when every link
-    // is purged — the representative of an endpoint that still has a live link
-    // is that live link, because tier 6 sits below every live band.
     let purged = representative.and_then(|l| l.purge_reason).map(purge_label);
     let failure = match representative_error.map(|e| e.kind) {
         Some(ProfileErr::Real | ProfileErr::Name) => Some(TestFailure::Real),
         Some(ProfileErr::Fast) => Some(TestFailure::Fast),
         None => None,
     };
-    // The Real cell shows the REAL measurement only (spec D17). The transport
-    // measurement has its own column: a row with a fast delay and a real
-    // failure renders `[12ms] ✓ [err]` — the number beside the verdict, which
-    // today's single column cannot show. Falling back to the fast delay here
-    // would put the transport span back in the Real cell and make the two
-    // columns say the same thing.
     let delay = representative.and_then(|l| l.latency.real_delay);
-    // The approximation marker: `~` says the verdict beside it was produced by a
-    // SUBSTITUTED ClientHello — the link asked for a fingerprint with no roster
-    // row, so the engine probed with its default. It is a provenance note about
-    // the measurement, so it appends to whatever the cell already shows instead
-    // of displacing it.
-    //
-    // Scoped to the REPRESENTATIVE link's own protocol, never "the endpoint has
-    // an unrosterable `fp` somewhere": a `Protocol` row is shared across
-    // endpoints (identity excludes host/port) and an endpoint carries several
-    // links, so an endpoint-level predicate would mark a verdict that came from
-    // a roster-mapped sibling — destroying the one thing the marker means.
     let approximated = representative
         .and_then(|l| row.protocols.get(&l.protocol_id))
         .is_some_and(|p| {
-            // The `security_fp` COLUMN, not the deferred config: the column is
-            // what the page query projects, so the label needs no config load.
             leas_native::security::fingerprint::resolve_fingerprint(p.security.fp.as_deref()).1
         });
-    // S7: "the server is up, the exit is not" — auth accepted, target stage
-    // failed. Read from the representative link so the label and the row's
-    // ordering tier describe one fact.
     let dest = representative.is_some_and(|link| {
         link.latency.auth == leas_db::models::AuthState::Ok.as_i64()
             && link
@@ -611,7 +634,8 @@ fn compute_test_cell(row: &EndpointRow, resolved: bool, theme: &opaline::Theme) 
                 .as_ref()
                 .is_some_and(|e| e.stage == Some(leas_db::models::FailureStage::Target))
     });
-    let (mut text, style) = test_cell_content(
+    let style = write_test_cell_content(
+        out,
         &RealCellFacts {
             dns: DnsFacts {
                 is_dns: row.endpoint.is_dns(),
@@ -622,16 +646,14 @@ fn compute_test_cell(row: &EndpointRow, resolved: bool, theme: &opaline::Theme) 
             failure,
             dest,
             active_delay: delay,
-            // The TRANSPORT measurement: a DNS endpoint the probe REACHED is
-            // reachable, so the `[name]` marker cannot stand beside it.
             transport_measured: representative.and_then(|l| l.latency.fast_delay).is_some(),
         },
         theme,
     );
     if approximated {
-        text.push('~');
+        out.push('~');
     }
-    (text, style)
+    style
 }
 
 /// The short name a purged link shows in place of its Test-cell content.
@@ -696,9 +718,13 @@ pub const fn auth_glyph(state: leas_db::models::AuthState) -> &'static str {
 ///
 /// A row with no transport measurement renders blanks — a `—` would read as
 /// "measured, and the value is missing", which is not the same fact.
-fn fast_cell_content(delay: Option<i32>, theme: &opaline::Theme) -> (String, Style) {
+fn write_fast_cell_content(out: &mut String, delay: Option<i32>, theme: &opaline::Theme) -> Style {
+    out.clear();
     let Some(d) = delay else {
-        return (" ".repeat(6), Style::default());
+        for _ in 0..6 {
+            out.push(' ');
+        }
+        return Style::default();
     };
     let style = if d >= TEST_BAD_MS {
         ThemeStyles::test_delay_bad(theme)
@@ -707,7 +733,10 @@ fn fast_cell_content(delay: Option<i32>, theme: &opaline::Theme) -> (String, Sty
     } else {
         ThemeStyles::test_delay_ok(theme)
     };
-    (center_cell(&d.to_string(), 4), style)
+    let mut buf = FmtBuf::<16>::default();
+    let text = buf.put(format_args!("{d}"));
+    push_centered(out, text, 4);
+    style
 }
 
 /// Compute the Fast cell for one endpoint row: the TRANSPORT measurement.
@@ -738,10 +767,13 @@ fn fast_cell_content(delay: Option<i32>, theme: &opaline::Theme) -> (String, Sty
 /// is STALE (an earlier attempt's span) — so the number goes. Which fact is
 /// false decides which one the cell drops; dropping the live one would hide
 /// a failure, and dropping the stale one would present history as health.
-fn compute_fast_cell(row: &EndpointRow, resolved: bool, theme: &opaline::Theme) -> (String, Style) {
-    let representative = row
-        .representative_link_index(!resolved)
-        .and_then(|i| row.links.get(i));
+fn write_fast_cell(
+    out: &mut String,
+    row: &EndpointRow,
+    representative: Option<usize>,
+    theme: &opaline::Theme,
+) -> Style {
+    let representative = representative.and_then(|i| row.links.get(i));
     let contradicted = representative
         .and_then(|l| l.error.as_ref())
         .is_some_and(|e| e.kind == leas_db::models::ProfileErr::Fast);
@@ -750,7 +782,7 @@ fn compute_fast_cell(row: &EndpointRow, resolved: bool, theme: &opaline::Theme) 
     } else {
         representative.and_then(|l| l.latency.fast_delay)
     };
-    fast_cell_content(delay, theme)
+    write_fast_cell_content(out, delay, theme)
 }
 
 /// Compute the Auth cell for one endpoint row: the quad-state success flag's
@@ -760,27 +792,32 @@ fn compute_fast_cell(row: &EndpointRow, resolved: bool, theme: &opaline::Theme) 
 /// describes. A row whose flag was never observed renders blanks: "never
 /// observed" is not "unknown" (the ack was possible but not seen in time),
 /// and a `?` on an unprobed row would claim a probe ran.
-fn compute_auth_cell(row: &EndpointRow, resolved: bool, theme: &opaline::Theme) -> (String, Style) {
-    let representative = row
-        .representative_link_index(!resolved)
-        .and_then(|i| row.links.get(i));
+fn write_auth_cell(
+    out: &mut String,
+    row: &EndpointRow,
+    representative: Option<usize>,
+    theme: &opaline::Theme,
+) -> Style {
+    out.clear();
+    let representative = representative.and_then(|i| row.links.get(i));
     let Some(state) = representative
         .and_then(|l| l.latency.auth)
         .and_then(leas_db::models::AuthState::from_i64)
     else {
-        return (" ".repeat(3), Style::default());
+        for _ in 0..3 {
+            out.push(' ');
+        }
+        return Style::default();
     };
     let style = match state {
         leas_db::models::AuthState::Ok => ThemeStyles::test_delay_ok(theme),
         leas_db::models::AuthState::Failed => ThemeStyles::test_delay_bad(theme),
-        // `n-a` and `unknown` are not verdicts about the config's quality, so
-        // they wear the neutral style: a dim `·`/`?`, never a success green
-        // and never a failure red.
         leas_db::models::AuthState::NotApplicable | leas_db::models::AuthState::Unknown => {
             ThemeStyles::hint(theme)
         }
     };
-    (auth_glyph(state).to_string(), style)
+    out.push_str(auth_glyph(state));
+    style
 }
 
 /// The facts the Real cell's label precedence reads.
@@ -851,68 +888,38 @@ impl Default for RealCellFacts<'_> {
 
 /// Pure Test-cell logic (no `AppState`) so the label precedence and color
 /// thresholds are unit-testable.
-fn test_cell_content(facts: &RealCellFacts<'_>, theme: &opaline::Theme) -> (String, Style) {
+fn write_test_cell_content(
+    out: &mut String,
+    facts: &RealCellFacts<'_>,
+    theme: &opaline::Theme,
+) -> Style {
     let bad = ThemeStyles::test_delay_bad(theme);
     if facts.dns.is_dns && !facts.dns.resolved && !facts.transport_measured {
-        return (format!("[{}]", center_cell("name", 4)), bad);
+        write_marker(out, "name");
+        return bad;
     }
     if let Some(label) = facts.purged {
-        // Only reachable when every link of the endpoint is purged (the Active
-        // view does not load a purged link beside a live one), so this is the
-        // Purgatory/All row: the verdict is what the row IS.
-        //
-        // This outranks `untestable` (ADR 0003 amendment, 2026-11-26): a
-        // retired row keeps the marker text its refusal wrote — the purge step
-        // sets `purge_reason` and leaves `error_text` intact — so checking
-        // `untestable` first made every retired row wear `[n-a]` and hid the
-        // stronger, later verdict. 84 of the 160 marker rows in the 2026-11-26
-        // audit were already `config_invalid`; `[n-a]` is for a LIVE row the
-        // engine cannot serve.
-        return (format!("[{}]", center_cell(label, 4)), bad);
+        write_marker(out, label);
+        return bad;
     }
     if facts.untestable {
-        // The native engine cannot test this row: the marker is a status about
-        // the row, not a failed attempt, so it outranks a stored delay the same
-        // way `[name]` does.
-        //
-        // It renders as `[n-a]`, NOT `[real]`: no real probe RAN, so `[real]`
-        // is a false statement — it says "the probe ran and the config
-        // failed", when the truth is "the engine was never asked". The
-        // persisted kind is still `ProfileErr::Real` (the frozen `error_kind`
-        // CHECK leaves no other kind to store), but the LABEL is the display's
-        // own: the marker text names the reason, and the label says which
-        // question was never asked.
-        //
-        // `n-a` is the same word D3 uses for the Auth flag's "not
-        // applicable" state — the two say the same thing about the same row,
-        // and one vocabulary for the concept is the point.
-        return (format!("[{}]", center_cell("n-a", 4)), bad);
+        write_marker(out, "n-a");
+        return bad;
     }
     if facts.dest {
-        // The server accepted the config and the destination never answered
-        // (spec `2026-11-19-probe-truth` S7). `[real]` would claim the config
-        // failed, which the auth ack contradicts; the token is bracketed like
-        // every other STATUS marker, so it cannot be read as a verdict
-        // (`mitm`/`cert`/`cfg`/`http`/`cred` are bare).
-        return (format!("[{}]", center_cell("dest", 4)), bad);
+        write_marker(out, "dest");
+        return bad;
     }
-    // A failure marker outranks the link's OWN measurement. A failed real
-    // probe keeps its fast latency in `profile_stats` (`apply_test_result`
-    // preserves the measurement when it writes a marker), so rendering that
-    // delay would present a failed profile as a working one — and the
-    // ordering law already ranks the same link in an error tier
-    // (`RankLink::key` lets `error_kind` force tier 3/4), so a delay here
-    // made the cell and the sort key two different laws. Tier ordering
-    // (decision 16): real-err ranks above fast-err — the real check is the
-    // deeper probe, so when both classes failed `[real]` wins.
     let failure_label = match facts.failure {
         Some(TestFailure::Real) => Some("real"),
         Some(TestFailure::Fast) => Some("fast"),
         None => None,
     };
     if let Some(label) = failure_label {
-        return (format!("[{}]", center_cell(label, 4)), bad);
+        write_marker(out, label);
+        return bad;
     }
+    out.clear();
     match facts.active_delay {
         Some(d) if d >= 0 => {
             let style = if d >= TEST_BAD_MS {
@@ -922,9 +929,17 @@ fn test_cell_content(facts: &RealCellFacts<'_>, theme: &opaline::Theme) -> (Stri
             } else {
                 ThemeStyles::test_delay_ok(theme)
             };
-            (center_cell(&d.to_string(), 4), style)
+            let mut buf = FmtBuf::<16>::default();
+            let text = buf.put(format_args!("{d}"));
+            push_centered(out, text, 4);
+            style
         }
-        _ => (" ".repeat(6), Style::default()),
+        _ => {
+            for _ in 0..6 {
+                out.push(' ');
+            }
+            Style::default()
+        }
     }
 }
 
@@ -962,26 +977,29 @@ fn stability_counts(link: &leas_db::models::ProfileStats) -> (u32, u8) {
 /// Color thresholds: ≥80% success reads `ok`, ≥50% `warn`, below `bad` — the
 /// same roles the Test cell's delay colors use, so one theme sweep covers both
 /// columns. No samples is muted, not an error.
-fn compute_stab_cell(row: &EndpointRow, resolved: bool, theme: &opaline::Theme) -> (String, Style) {
-    let representative = row
-        .representative_link_index(!resolved)
-        .and_then(|i| row.links.get(i));
-    let Some(link) = representative else {
-        return (String::new(), Style::default());
+fn write_stab_cell(
+    out: &mut String,
+    row: &EndpointRow,
+    representative: Option<usize>,
+    theme: &opaline::Theme,
+) -> Style {
+    out.clear();
+    let Some(link) = representative.and_then(|i| row.links.get(i)) else {
+        return Style::default();
     };
-    let text = stability_ratio(link);
-    if text == "—" {
-        return (text, ThemeStyles::hint(theme));
-    }
     let (successes, len) = stability_counts(link);
-    let style = if u32::from(len) * 4 <= successes * 5 {
+    if len == 0 {
+        out.push('—');
+        return ThemeStyles::hint(theme);
+    }
+    let _ = write!(out, "{successes}/{len}");
+    if u32::from(len) * 4 <= successes * 5 {
         ThemeStyles::test_delay_ok(theme)
     } else if successes * 2 >= u32::from(len) {
         ThemeStyles::test_delay_warn(theme)
     } else {
         ThemeStyles::test_delay_bad(theme)
-    };
-    (text, style)
+    }
 }
 
 /// The endpoint row's Speed cell: the REPRESENTATIVE link's peak download
@@ -991,21 +1009,26 @@ fn compute_stab_cell(row: &EndpointRow, resolved: bool, theme: &opaline::Theme) 
 /// Neutral colour: a speed number says nothing about the link's health (a
 /// slow link can be perfectly reliable), so the cell reports the measurement
 /// and lets the Real/Test columns carry the verdicts.
-fn compute_speed_cell(
+fn write_speed_cell(
+    out: &mut String,
     row: &EndpointRow,
-    resolved: bool,
+    representative: Option<usize>,
     theme: &opaline::Theme,
-) -> (String, Style) {
-    let representative = row
-        .representative_link_index(!resolved)
-        .and_then(|i| row.links.get(i));
-    let Some(link) = representative else {
-        return (String::new(), Style::default());
+) -> Style {
+    out.clear();
+    let Some(link) = representative.and_then(|i| row.links.get(i)) else {
+        return Style::default();
     };
     match link.speed_bps {
-        None => (String::new(), Style::default()),
-        Some(0) => ("—".to_string(), ThemeStyles::hint(theme)),
-        Some(bps) => (format_speed_mibps(bps as u64), ThemeStyles::hint(theme)),
+        None => Style::default(),
+        Some(0) => {
+            out.push('—');
+            ThemeStyles::hint(theme)
+        }
+        Some(bps) => {
+            write_speed_mibps(out, bps as u64);
+            ThemeStyles::hint(theme)
+        }
     }
 }
 
@@ -1014,53 +1037,56 @@ fn compute_speed_cell(
 ///
 /// The stored unit is BITS per second (the column's name is `speed_bps`), so
 /// the mebibyte conversion divides by 8 first.
-fn format_speed_mibps(bps: u64) -> String {
+fn write_speed_mibps(out: &mut String, bps: u64) {
     let mib = bps as f64 / 8.0 / 1_048_576.0;
-    format!("{mib:.1}")
+    let _ = write!(out, "{mib:.1}");
 }
 
 /// Protocol cell: the representative link's protocol kind, right aligned in
 /// the fixed-width column (the header is padded to match in `GRID_COLUMNS`).
-fn protocol_cell(row: &EndpointRow, dns_unresolved: bool) -> String {
-    let proto = row
-        .representative_link_index(dns_unresolved)
+fn write_protocol_cell(out: &mut String, row: &EndpointRow, representative: Option<usize>) {
+    out.clear();
+    let proto = representative
         .and_then(|idx| row.links.get(idx))
         .and_then(|l| row.protocols.get(&l.protocol_id));
     let Some(proto) = proto else {
-        return format!("{:>PROTOCOL_WIDTH$}", "—");
+        push_right_aligned(out, "—", PROTOCOL_WIDTH);
+        return;
     };
-    let kind = proto.proto_kind.to_string();
+    let mut buf = FmtBuf::<32>::default();
+    let kind = buf.put(format_args!("{}", proto.proto_kind));
+    push_right_aligned(out, kind, PROTOCOL_WIDTH);
     // D16: an unsupported kind stays visible and carries a marker; connect
     // refuses it with `support_reason`. Config-level refusals need the loaded
     // config, so they surface on the connect attempt instead.
-    if leas_native::capability::kind_supported(proto.proto_kind) {
-        format!("{kind:>PROTOCOL_WIDTH$}")
-    } else {
-        // Keep the column width: the marker replaces the leftmost padded cell.
-        format!("{kind:>PROTOCOL_WIDTH$}").replacen(' ', "!", 1)
+    if !leas_native::capability::kind_supported(proto.proto_kind)
+        && let Some(pos) = out.find(' ')
+    {
+        out.replace_range(pos..=pos, "!");
     }
 }
 
 /// Config cell: the representative link's `transport/security` pair, left
 /// aligned, with the `~` provenance marker for a substituted `ClientHello`.
-fn config_cell(row: &EndpointRow, dns_unresolved: bool) -> String {
-    let Some(link) = row
-        .representative_link_index(dns_unresolved)
-        .and_then(|idx| row.links.get(idx))
-    else {
-        return "—".to_string();
+fn write_config_cell(out: &mut String, row: &EndpointRow, representative: Option<usize>) {
+    out.clear();
+    let Some(link) = representative.and_then(|idx| row.links.get(idx)) else {
+        out.push('—');
+        return;
     };
     let Some(proto) = row.protocols.get(&link.protocol_id) else {
-        return "—".to_string();
+        out.push('—');
+        return;
     };
     let approximated =
         leas_native::security::fingerprint::resolve_fingerprint(proto.security.fp.as_deref()).1;
-    format!(
+    let _ = write!(
+        out,
         "{}/{}{}",
         proto.transport.r#type,
         proto.security.r#type,
         if approximated { "~" } else { "" }
-    )
+    );
 }
 
 /// HTTPS-family mirror ports: TLS/reality and Cloudflare's HTTPS range.
@@ -1090,9 +1116,8 @@ const fn default_mimic_ports(transport: leas_proto::proto_spec::TransportType) -
 
 /// Whether the endpoint's port is a conventional mimic port for its
 /// representative link's transport.
-fn is_default_mimic_port(row: &EndpointRow, dns_unresolved: bool) -> bool {
-    let Some(transport) = row
-        .representative_link_index(dns_unresolved)
+fn is_default_mimic_port(row: &EndpointRow, representative: Option<usize>) -> bool {
+    let Some(transport) = representative
         .and_then(|idx| row.links.get(idx))
         .and_then(|l| row.protocols.get(&l.protocol_id))
         .map(|p| p.transport.r#type)
@@ -1106,18 +1131,17 @@ fn is_default_mimic_port(row: &EndpointRow, dns_unresolved: bool) -> bool {
 /// endpoint's representative link. Any other endpoint, and any link carrying
 /// a real/name error, renders blank — the streak is a health claim, not a
 /// history.
-fn compute_streak_cell(
+fn write_streak_cell(
+    out: &mut String,
     row: &EndpointRow,
-    resolved: bool,
+    representative: Option<usize>,
     state: &AppState,
     theme: &opaline::Theme,
-) -> (String, Style) {
+) -> Style {
     use leas_db::models::ProfileErr;
-    let Some(link) = row
-        .representative_link_index(!resolved)
-        .and_then(|idx| row.links.get(idx))
-    else {
-        return (String::new(), Style::default());
+    out.clear();
+    let Some(link) = representative.and_then(|i| row.links.get(i)) else {
+        return Style::default();
     };
     let real_error = link
         .error
@@ -1132,37 +1156,139 @@ fn compute_streak_cell(
     .unwrap_or(0);
     let mask = link.stab_mask.cast_unsigned();
     if real_error || !fresh || leas_db::endpoint_rank::stab_latest_ok(mask, len) != Some(true) {
-        return (String::new(), Style::default());
+        return Style::default();
     }
     let streak = leas_db::endpoint_rank::stab_streak(mask, len);
     if streak == 0 {
-        return (String::new(), Style::default());
+        return Style::default();
     }
-    (streak.to_string(), ThemeStyles::test_delay_ok(theme))
+    let _ = write!(out, "{streak}");
+    ThemeStyles::test_delay_ok(theme)
+}
+
+#[cfg(test)]
+fn compute_test_cell(row: &EndpointRow, resolved: bool, theme: &opaline::Theme) -> (String, Style) {
+    let mut text = String::new();
+    let representative = row.representative_link_index(!resolved);
+    let style = write_test_cell(&mut text, row, resolved, representative, theme);
+    (text, style)
+}
+
+#[cfg(test)]
+fn test_cell_content(facts: &RealCellFacts<'_>, theme: &opaline::Theme) -> (String, Style) {
+    let mut text = String::new();
+    let style = write_test_cell_content(&mut text, facts, theme);
+    (text, style)
+}
+
+#[cfg(test)]
+fn compute_fast_cell(row: &EndpointRow, resolved: bool, theme: &opaline::Theme) -> (String, Style) {
+    let mut text = String::new();
+    let representative = row.representative_link_index(!resolved);
+    let style = write_fast_cell(&mut text, row, representative, theme);
+    (text, style)
+}
+
+#[cfg(test)]
+fn compute_auth_cell(row: &EndpointRow, resolved: bool, theme: &opaline::Theme) -> (String, Style) {
+    let mut text = String::new();
+    let representative = row.representative_link_index(!resolved);
+    let style = write_auth_cell(&mut text, row, representative, theme);
+    (text, style)
+}
+
+#[cfg(test)]
+fn compute_stab_cell(row: &EndpointRow, resolved: bool, theme: &opaline::Theme) -> (String, Style) {
+    let mut text = String::new();
+    let representative = row.representative_link_index(!resolved);
+    let style = write_stab_cell(&mut text, row, representative, theme);
+    (text, style)
+}
+
+#[cfg(test)]
+fn compute_speed_cell(
+    row: &EndpointRow,
+    resolved: bool,
+    theme: &opaline::Theme,
+) -> (String, Style) {
+    let mut text = String::new();
+    let representative = row.representative_link_index(!resolved);
+    let style = write_speed_cell(&mut text, row, representative, theme);
+    (text, style)
+}
+
+#[cfg(test)]
+fn compute_streak_cell(
+    row: &EndpointRow,
+    resolved: bool,
+    state: &AppState,
+    theme: &opaline::Theme,
+) -> (String, Style) {
+    let mut text = String::new();
+    let representative = row.representative_link_index(!resolved);
+    let style = write_streak_cell(&mut text, row, representative, state, theme);
+    (text, style)
+}
+
+#[cfg(test)]
+fn flag_cell(iso: Option<&str>, flags_ok: bool) -> String {
+    let mut text = String::new();
+    write_flag_cell(&mut text, iso, flags_ok);
+    text
+}
+
+#[cfg(test)]
+fn white_cell(cidr: bool, sni: bool) -> String {
+    let mut text = String::new();
+    write_white_cell(&mut text, cidr, sni);
+    text
+}
+
+#[cfg(test)]
+fn protocol_cell(row: &EndpointRow, dns_unresolved: bool) -> String {
+    let mut text = String::new();
+    let representative = row.representative_link_index(dns_unresolved);
+    write_protocol_cell(&mut text, row, representative);
+    text
+}
+
+#[cfg(test)]
+fn config_cell(row: &EndpointRow, dns_unresolved: bool) -> String {
+    let mut text = String::new();
+    let representative = row.representative_link_index(dns_unresolved);
+    write_config_cell(&mut text, row, representative);
+    text
 }
 
 /// Flag cell (D14): `<flag> <ISO>` (5 cells) when the terminal renders
 /// regional-indicator emoji, bare `<ISO>` (2) when it does not. Unknown
 /// country = `—`.
-fn flag_cell(iso: Option<&str>, flags_ok: bool) -> String {
-    match iso {
-        Some(iso) if flags_ok => truncate_pad(&format!("{} {iso}", iso_to_flag(iso)), 5),
-        Some(iso) => truncate_pad(iso, 5),
-        None => "—".to_string(),
+fn write_flag_cell(out: &mut String, iso: Option<&str>, flags_ok: bool) {
+    out.clear();
+    let Some(iso) = iso else {
+        out.push('—');
+        return;
+    };
+    if flags_ok {
+        crate::write_iso_flag(out, iso);
+        out.push(' ');
     }
+    out.push_str(iso);
+    truncate_in_place(out, 5);
 }
 
 /// Whitelist token cell (spec §7 col 6): `SNI` / `CIDR` / `SNI+CIDR` / `—`,
 /// 9 cells — the longest token sets the width (D8). The DNS-unresolved flag
 /// is gone: the Test cell's `[name]` marker already carries that fact.
-fn white_cell(cidr: bool, sni: bool) -> String {
-    let token = match (sni, cidr) {
+fn write_white_cell(out: &mut String, cidr: bool, sni: bool) {
+    out.clear();
+    out.push_str(match (sni, cidr) {
         (true, true) => "SNI+CIDR",
         (true, false) => "SNI",
         (false, true) => "CIDR",
         (false, false) => "—",
-    };
-    truncate_pad(token, 9)
+    });
+    truncate_in_place(out, 9);
 }
 
 /// Host cell (spec §8): a DNS name whose subdomain overflows keeps the
@@ -1315,8 +1441,11 @@ fn build_display_rows(
         return cache.rows.clone();
     }
 
-    let mut result = Vec::with_capacity(rows.len());
+    let cache_rows = std::rc::Rc::make_mut(&mut cache.rows);
+    cache_rows.truncate(rows.len());
+    cache_rows.resize_with(rows.len(), DisplayRowData::default);
     for (i, row) in rows.iter().enumerate() {
+        let d = &mut cache_rows[i];
         let is_connected = state.connected_protocol_id.as_ref() == Some(&row.endpoint.id.get());
         let base_style = match (i == selected, is_connected) {
             (true, true) => ThemeStyles::table_row_connected(theme)
@@ -1328,8 +1457,10 @@ fn build_display_rows(
 
         // Indicator: connected → ●; else active protocol's test glyph; else the
         // first protocol under test.
-        let (indicator, indicator_fg) = if is_connected {
-            ("●".to_string(), ThemeStyles::success(theme))
+        d.indicator.clear();
+        if is_connected {
+            d.indicator.push('●');
+            d.indicator_fg = ThemeStyles::success(theme);
         } else {
             let active_id = row.active_link().map(|l| l.protocol_id.get());
             let glyph = active_id
@@ -1349,95 +1480,98 @@ fn build_display_rows(
                             .map(test_glyph)
                     })
                 });
-            glyph.map_or_else(
-                || (String::new(), Style::default()),
-                |g| (g.to_string(), Style::default()),
-            )
-        };
+            if let Some(glyph) = glyph {
+                d.indicator.push_str(glyph);
+            }
+            d.indicator_fg = Style::default();
+        }
 
         // Row cells: protocol and config split, both left aligned.
         let dns_unresolved = crate::ops::profiles::endpoint_dns_unresolved(state, row);
-        let protocol_str = protocol_cell(row, dns_unresolved);
-        let config_str = config_cell(row, dns_unresolved);
+        let representative = row.representative_link_index(dns_unresolved);
+        write_protocol_cell(&mut d.protocol_str, row, representative);
+        write_config_cell(&mut d.config_str, row, representative);
 
         let info = state.endpoint_info.get(&row.endpoint.id.get());
-        // One resolution source: the loaded row's persisted addresses — the
-        // same fact the ordering law's DNS band is computed from
-        // (`endpoint_rank::dns_unresolved`). Reading the in-memory cache here
-        // made `[name]` and the tier-5 band two different answers for the same
-        // endpoint, which is what let a row show `[name]` beside a live exit IP.
-        let resolved = !crate::ops::profiles::endpoint_dns_unresolved(state, row);
+        let resolved = !dns_unresolved;
 
-        let inbound_flag = flag_cell(info.and_then(|i| i.country.as_deref()), flags_supported());
-        // Host (raw): the Address column truncates at draw time (§8) so a
-        // width-shrunk column still elides the subdomain instead of
-        // hard-clipping through the domain.
-        let address_str = row.endpoint.display_host(&row.resolved_ips);
-        let port_str = format!("{:>6}", row.endpoint.port);
-        let port_style = if is_default_mimic_port(row, dns_unresolved) {
+        write_flag_cell(
+            &mut d.inbound_flag,
+            info.and_then(|i| i.country.as_deref()),
+            flags_supported(),
+        );
+        // Host (raw): the Address column truncates at draw time (§8).
+        row.endpoint
+            .write_display_host(&row.resolved_ips, &mut d.address_str);
+        d.port_str.clear();
+        let _ = write!(d.port_str, "{:>6}", row.endpoint.port);
+        d.port_style = if is_default_mimic_port(row, representative) {
             ThemeStyles::success(theme)
         } else {
             ThemeStyles::hint(theme)
         };
-        // Whitelist tokens (spec §7 col 6); the DNS-unresolved flag moved to
-        // the Test cell's `[name]` marker, which already carried it.
-        let white_str = white_cell(
+        write_white_cell(
+            &mut d.white_str,
             info.is_some_and(|i| {
                 i.host_features.ip_whitelisted || i.host_features.cidr_whitelisted
             }),
             info.and_then(|i| i.sni_whitelisted).unwrap_or(false),
         );
-        let (test_str, test_style) = compute_test_cell(row, resolved, theme);
-        let (fast_str, fast_style) = compute_fast_cell(row, resolved, theme);
-        let (auth_str, auth_style) = compute_auth_cell(row, resolved, theme);
-        let (stab_str, stab_style) = compute_stab_cell(row, resolved, theme);
-        let (streak_str, streak_style) = compute_streak_cell(row, resolved, state, theme);
-        let (speed_str, speed_style) = compute_speed_cell(row, resolved, theme);
+        d.test_style = write_test_cell(&mut d.test_str, row, resolved, representative, theme);
+        d.fast_style = write_fast_cell(&mut d.fast_str, row, representative, theme);
+        d.auth_style = write_auth_cell(&mut d.auth_str, row, representative, theme);
+        d.stab_style = write_stab_cell(&mut d.stab_str, row, representative, theme);
+        d.streak_style = write_streak_cell(&mut d.streak_str, row, representative, state, theme);
+        d.speed_style = write_speed_cell(&mut d.speed_str, row, representative, theme);
 
         // Exit IP: the ACTIVE link's persisted real-ping IP wins (survives
-        // reruns); endpoint_info is the live-enrich fallback. Country comes
-        // from the per-IP mmdb cache (seeded at load + on ping).
-        //
-        // Both columns are gated on the endpoint being RESOLVED: the exit IP is
-        // evidence that a tunnel to this endpoint worked, and a DNS host whose
-        // name has never resolved — or whose resolution failed — must not
-        // assert one. Without the gate a feed batch (which persists `latency_ip`
-        // for every planned link) rendered `[name]` beside a live exit IP for
-        // every endpoint outside the loaded page.
-        let active_outbound_ip = row.active_link().and_then(|l| l.latency.ip.clone());
-        let persisted_outbound = active_outbound_ip
-            .clone()
-            .or_else(|| info.and_then(|i| i.outbound_ip.map(|ip| ip.to_string())));
-        let enriched_country = active_outbound_ip
-            .as_deref()
-            .and_then(|ip| state.outbound_country_for(ip))
-            .or_else(|| info.and_then(|i| i.outbound_country.clone()));
-        // The gate: an unresolved endpoint asserts no exit IP.
-        let (persisted_outbound, enriched_country) = if resolved {
-            (persisted_outbound, enriched_country)
-        } else {
-            (None, None)
-        };
-        let outbound_addr =
-            truncate_pad(&persisted_outbound.unwrap_or_else(|| "—".to_string()), 14);
-        let outbound_flag = flag_cell(enriched_country.as_deref(), flags_supported());
-
-        // Panel content
-        let panel_ips = info.map_or_default(|i| {
-            i.resolved_ips
-                .iter()
-                .map(|ip| format!("[{ip}]"))
-                .collect::<Vec<_>>()
-                .join(" ")
-        });
-        let (panel_ips, panel_resolve_hint) = if panel_ips.is_empty() {
-            if row.endpoint.is_dns() {
-                ("[?]".to_string(), true)
+        // reruns); endpoint_info is the live-enrich fallback. Both columns are
+        // gated on the endpoint being RESOLVED.
+        let active_outbound_ip = row.active_link().and_then(|l| l.latency.ip.as_deref());
+        let info_outbound_ip = info.and_then(|i| i.outbound_ip);
+        let flags_ok = flags_supported();
+        let info_country = info.and_then(|i| i.outbound_country.as_deref());
+        if resolved {
+            if let Some(ip) = active_outbound_ip {
+                write_truncate_pad(&mut d.outbound_addr, ip, 14);
+            } else if let Some(ip) = info_outbound_ip {
+                let mut buf = FmtBuf::<64>::default();
+                let text = buf.put(format_args!("{ip}"));
+                write_truncate_pad(&mut d.outbound_addr, text, 14);
             } else {
-                (panel_ips, false)
+                write_truncate_pad(&mut d.outbound_addr, "—", 14);
+            }
+            match active_outbound_ip {
+                Some(ip) => state.with_outbound_country(ip, |country| {
+                    write_flag_cell(&mut d.outbound_flag, country.or(info_country), flags_ok);
+                }),
+                None => write_flag_cell(&mut d.outbound_flag, info_country, flags_ok),
             }
         } else {
-            (panel_ips, false)
+            write_truncate_pad(&mut d.outbound_addr, "—", 14);
+            write_flag_cell(&mut d.outbound_flag, None, flags_ok);
+        }
+
+        // Panel content is rendered only inside an expanded row; a collapsed
+        // row never formats IPs or sub-rows.
+        d.panel_ips.clear();
+        let panel_resolve_hint = row.expanded && {
+            if let Some(info) = info {
+                let mut first = true;
+                for ip in &info.resolved_ips {
+                    if !first {
+                        d.panel_ips.push(' ');
+                    }
+                    first = false;
+                    let _ = write!(d.panel_ips, "[{ip}]");
+                }
+            }
+            if d.panel_ips.is_empty() && row.endpoint.is_dns() {
+                d.panel_ips.push_str("[?]");
+                true
+            } else {
+                false
+            }
         };
 
         let panel_rows: Vec<PanelRow> = if row.expanded {
@@ -1450,8 +1584,6 @@ fn build_display_rows(
                         link.purge_reason,
                         link.latency.real_delay.or(link.latency.fast_delay),
                     ) {
-                        // The verdict replaces the numbers: the delay is
-                        // phase 1's, on a link the classifier has retired.
                         (Some(reason), _) => format!("[{}]", purge_label(reason)),
                         (None, Some(delay)) => format!("{delay}ms"),
                         (None, None) => "-".to_string(),
@@ -1470,9 +1602,6 @@ fn build_display_rows(
                     let (outbound, outbound_country) = link.latency.ip.clone().map_or_else(
                         || ("—".to_string(), "—".to_string()),
                         |ip| {
-                            // `latency.ip` is the persisted exit IP
-                            // (events.rs stores the bare IP; country comes
-                            // from the mmdb cache seeded at load + on ping).
                             let country = state.outbound_country_for(&ip).map_or_else(
                                 || "—".to_string(),
                                 |iso| format!("{} {iso}", iso_to_flag(&iso)),
@@ -1490,11 +1619,6 @@ fn build_display_rows(
                         (None, None) => "-".to_string(),
                         (t, s) => {
                             let base = format!("{}/{}", t.unwrap_or("-"), s.unwrap_or("-"));
-                            // `~` marks a substituted ClientHello. The panel row
-                            // IS one link, so this is per-link by construction —
-                            // the same predicate the endpoint Test cell applies to
-                            // its representative, so the two surfaces cannot
-                            // disagree about what "approximated" means.
                             if proto.is_some_and(|p| {
                                 leas_native::security::fingerprint::resolve_fingerprint(
                                     p.security.fp.as_deref(),
@@ -1535,58 +1659,28 @@ fn build_display_rows(
             Vec::new()
         };
 
-        result.push(DisplayRowData {
-            indicator,
-            indicator_fg,
-            inbound_flag,
-            address_str,
-            port_str,
-            white_str,
-            protocol_str,
-            config_str,
-            test_str,
-            test_style,
-            fast_str,
-            fast_style,
-            auth_str,
-            auth_style,
-            stab_str,
-            stab_style,
-            streak_str,
-            streak_style,
-            speed_str,
-            speed_style,
-            outbound_addr,
-            outbound_flag,
-            // The same `▸`/`▾` chevrons the settings sections use, so the
-            // affordance reads identically in both surfaces. `+`/`-` was the
-            // near-invisible option: a 1-cell hairline glyph in a dim style
-            // against a 29-cell host column.
-            expand_prefix: if row.links.len() > 1 {
-                if row.expanded { '▾' } else { '▸' }
-            } else {
-                ' '
-            },
-            expanded: row.expanded,
-            row_style: base_style,
-            address_style: ThemeStyles::footer_value(theme),
-            port_style,
-            white_style: ThemeStyles::hint(theme),
-            protocol_style: ThemeStyles::footer_value(theme),
-            config_style: ThemeStyles::footer_value(theme),
-            border_style: ThemeStyles::container_border(theme),
-            prefix_style: ThemeStyles::container_title(theme).add_modifier(Modifier::BOLD),
-            panel_selected_style: ThemeStyles::panel_row_selected(theme),
-            panel_header_style: ThemeStyles::table_header(theme),
-            panel_selected: if i == selected {
-                state.selected_sub
-            } else {
-                None
-            },
-            panel_ips,
-            panel_resolve_hint,
-            panel_rows,
-        });
+        d.expand_prefix = if row.links.len() > 1 {
+            if row.expanded { '▾' } else { '▸' }
+        } else {
+            ' '
+        };
+        d.expanded = row.expanded;
+        d.row_style = base_style;
+        d.address_style = ThemeStyles::footer_value(theme);
+        d.white_style = ThemeStyles::hint(theme);
+        d.protocol_style = ThemeStyles::footer_value(theme);
+        d.config_style = ThemeStyles::footer_value(theme);
+        d.border_style = ThemeStyles::container_border(theme);
+        d.prefix_style = ThemeStyles::container_title(theme).add_modifier(Modifier::BOLD);
+        d.panel_selected_style = ThemeStyles::panel_row_selected(theme);
+        d.panel_header_style = ThemeStyles::table_header(theme);
+        d.panel_selected = if i == selected {
+            state.selected_sub
+        } else {
+            None
+        };
+        d.panel_resolve_hint = panel_resolve_hint;
+        d.panel_rows = panel_rows;
     }
     // Store the rebuild: fingerprint + rows. The dirty bits are cleared here
     // (a rebuild is the reset point; mutation sites re-set them on the next
@@ -1600,7 +1694,6 @@ fn build_display_rows(
     cache.multi_select.sort_unstable();
     cache.expanded = rows.iter().map(|r| r.expanded).collect();
     cache.dirty = 0;
-    cache.rows = std::rc::Rc::new(result);
     std::rc::Rc::clone(&cache.rows)
 }
 
@@ -1884,9 +1977,10 @@ fn format_traffic(bytes: u64) -> String {
     }
 }
 
-/// Truncate to `width` (unicode-aware) with space padding, no ellipsis.
-pub(crate) fn truncate_pad(s: &str, width: usize) -> String {
-    if unicode_width::UnicodeWidthStr::width(s) > width {
+/// Append `s` padded to `width` cells (truncate at a char boundary first).
+fn push_padded(out: &mut String, s: &str, width: usize) {
+    let w = unicode_width::UnicodeWidthStr::width(s);
+    if w > width {
         let mut char_w = 0usize;
         let mut end = 0usize;
         for (i, c) in s.char_indices() {
@@ -1897,23 +1991,82 @@ pub(crate) fn truncate_pad(s: &str, width: usize) -> String {
             char_w += cw;
             end = i + c.len_utf8();
         }
-        format!("{:width$}", &s[..end], width = width)
+        out.push_str(&s[..end]);
+        for _ in char_w..width {
+            out.push(' ');
+        }
     } else {
-        format!("{s:width$}")
+        out.push_str(s);
+        for _ in w..width {
+            out.push(' ');
+        }
     }
 }
 
-/// Center `s` inside a `width`-wide cell with the extra space on the LEFT for
-/// odd widths: `[ 12 ]`, `[ 123]`, `[1234]` (Test column look). Truncates
-/// when wider.
-fn center_cell(s: &str, width: usize) -> String {
+/// Append `s` centred in `width` cells (extra space on the LEFT for odd widths).
+fn push_centered(out: &mut String, s: &str, width: usize) {
     let w = unicode_width::UnicodeWidthStr::width(s);
     if w >= width {
-        return truncate_pad(s, width);
+        push_padded(out, s, width);
+        return;
     }
     let left = (width - w).div_ceil(2);
     let right = width - w - left;
-    format!("{}{}{}", " ".repeat(left), s, " ".repeat(right))
+    for _ in 0..left {
+        out.push(' ');
+    }
+    out.push_str(s);
+    for _ in 0..right {
+        out.push(' ');
+    }
+}
+
+/// Append `s` right-aligned in `width` cells.
+fn push_right_aligned(out: &mut String, s: &str, width: usize) {
+    let w = unicode_width::UnicodeWidthStr::width(s);
+    if w >= width {
+        push_padded(out, s, width);
+        return;
+    }
+    for _ in 0..width - w {
+        out.push(' ');
+    }
+    out.push_str(s);
+}
+
+/// Truncate `out` in place to `width` cells and pad it (the `truncate_pad`
+/// shape, without the fresh `String`).
+fn truncate_in_place(out: &mut String, width: usize) {
+    if unicode_width::UnicodeWidthStr::width(out.as_str()) > width {
+        let mut char_w = 0usize;
+        let mut end = 0usize;
+        for (i, c) in out.char_indices() {
+            let cw = unicode_width::UnicodeWidthChar::width(c).unwrap_or(1);
+            if char_w + cw > width.saturating_sub(1) {
+                break;
+            }
+            char_w += cw;
+            end = i + c.len_utf8();
+        }
+        out.truncate(end);
+    }
+    let w = unicode_width::UnicodeWidthStr::width(out.as_str());
+    for _ in w..width {
+        out.push(' ');
+    }
+}
+/// `truncate_pad` into a buffer.
+fn write_truncate_pad(out: &mut String, s: &str, width: usize) {
+    out.clear();
+    push_padded(out, s, width);
+}
+
+/// Write a bracketed 4-cell status marker: `[name]`, `[n-a]`, `[real]`.
+fn write_marker(out: &mut String, label: &str) {
+    out.clear();
+    out.push('[');
+    push_centered(out, label, 4);
+    out.push(']');
 }
 
 /// The row the footer describes: the FILTERED row at `selected_index`.
@@ -2095,6 +2248,84 @@ mod page_window_tests {
         let rows: Vec<&EndpointRow> = state.endpoints.iter().collect();
         let theme = state.theme();
         (*build_display_rows(&rows, state.selected_index, state, theme)).clone()
+    }
+
+    /// The reuse path must produce exactly what a fresh build produces: every
+    /// cell is rewritten into its resident buffer, so a stale field would show
+    /// up here instead of on screen. The buffer identity is asserted too — a
+    /// future edit that drops reuse would still pass value equality.
+    #[tokio::test]
+    async fn reused_rows_equal_a_fresh_build() {
+        let mut state = two_page_state().await;
+        let theme = state.theme().clone();
+        // Exercise the conditional half: two expanded rows with panel content.
+        for row in state.endpoints.iter_mut().take(2) {
+            row.expanded = true;
+        }
+        let first = {
+            let rows: Vec<&EndpointRow> = state.endpoints.iter().collect();
+            (*build_display_rows(&rows, state.selected_index, &state, &theme)).clone()
+        };
+        assert!(
+            first[0].panel_resolve_hint || !first[0].panel_rows.is_empty(),
+            "the fixture must build panel content"
+        );
+        let buffer = {
+            let cache = state.display_rows_cache.borrow();
+            (
+                std::rc::Rc::as_ptr(&cache.rows),
+                cache.rows[0].address_str.as_ptr(),
+                cache.rows[0].test_str.capacity(),
+            )
+        };
+
+        state.mark_rows_dirty(ROWS_DIRTY_TEST);
+        let reused = {
+            let rows: Vec<&EndpointRow> = state.endpoints.iter().collect();
+            (*build_display_rows(&rows, state.selected_index, &state, &theme)).clone()
+        };
+        assert_eq!(first, reused, "a dirty rebuild must be idempotent");
+        assert_eq!(
+            {
+                let cache = state.display_rows_cache.borrow();
+                (
+                    std::rc::Rc::as_ptr(&cache.rows),
+                    cache.rows[0].address_str.as_ptr(),
+                    cache.rows[0].test_str.capacity(),
+                )
+            },
+            buffer,
+            "the dirty rebuild must reuse the resident rows and cells"
+        );
+
+        // Collapse: the panel fields must be dropped from the resident row.
+        for row in state.endpoints.iter_mut().take(2) {
+            row.expanded = false;
+        }
+        state.mark_rows_dirty(ROWS_DIRTY_COUNTRY);
+        let collapsed = {
+            let rows: Vec<&EndpointRow> = state.endpoints.iter().collect();
+            (*build_display_rows(&rows, state.selected_index, &state, &theme)).clone()
+        };
+        assert!(
+            collapsed[0].panel_rows.is_empty(),
+            "a collapse drops the sub-rows"
+        );
+        assert!(!collapsed[0].panel_resolve_hint);
+
+        {
+            let mut cache = state.display_rows_cache.borrow_mut();
+            cache.rows = std::rc::Rc::new(Vec::new());
+            cache.gen_id = u64::MAX;
+        }
+        let fresh = {
+            let rows: Vec<&EndpointRow> = state.endpoints.iter().collect();
+            (*build_display_rows(&rows, state.selected_index, &state, &theme)).clone()
+        };
+        assert_eq!(
+            collapsed, fresh,
+            "reused buffers must equal a build into a clean cache"
+        );
     }
 
     /// Paging back onto a page whose rows are all already enriched (so the
@@ -2684,10 +2915,14 @@ mod tests {
     fn default_mimic_port_reads_the_representative_transport() {
         use crate::ops::profiles::test_support::fake_row;
         let mut row = fake_row(1, "1.2.3.4", 1);
-        assert!(is_default_mimic_port(&row, true), "tcp/443 is a mimic port");
+        let representative = row.representative_link_index(true);
+        assert!(
+            is_default_mimic_port(&row, representative),
+            "tcp/443 is a mimic port"
+        );
         row.endpoint.port = 12345;
         assert!(
-            !is_default_mimic_port(&row, true),
+            !is_default_mimic_port(&row, representative),
             "an unusual port is not highlighted"
         );
     }

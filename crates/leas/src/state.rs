@@ -510,6 +510,14 @@ impl AppState {
             .flatten()
     }
 
+    /// [`Self::outbound_country_for`] without the clone: the closure runs under
+    /// the cache lock, so a display row can write the ISO code straight into its
+    /// cell instead of allocating an owned copy per rebuild.
+    pub fn with_outbound_country<R>(&self, ip: &str, f: impl FnOnce(Option<&str>) -> R) -> R {
+        let mut cache = self.outbound_country_cache.lock();
+        f(cache.get(ip).and_then(|v| v.as_deref()))
+    }
+
     /// Mark the profiles display-row cache stale for `bits` (`ROWS_DIRTY_*`).
     /// Called by the async mutation sites (`ops::events` handlers, the ping
     /// entry points) so `build_display_rows` rebuilds without re-deriving

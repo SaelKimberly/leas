@@ -171,16 +171,23 @@ pub fn format_relative_ts(secs: i64) -> String {
 /// "US" → "🇺🇸"; anything not exactly 2 ASCII alpha chars → "🏴" (U+1F3F4).
 #[must_use]
 pub fn iso_to_flag(iso: &str) -> String {
+    let mut s = String::with_capacity(8);
+    write_iso_flag(&mut s, iso);
+    s
+}
+
+/// `iso_to_flag` without the fresh `String`: the Profiles flag cell writes the
+/// same regional-indicator pair into its resident buffer, so the two forms
+/// cannot drift.
+pub fn write_iso_flag(out: &mut String, iso: &str) {
     let b = iso.as_bytes();
     if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1].is_ascii_alphabetic() {
-        let mut s = String::with_capacity(8);
         for c in iso.chars() {
             let regional = u32::from(c) - u32::from('A') + 0x1F1E6;
-            s.push(char::from_u32(regional).unwrap_or('\u{1F3F4}'));
+            out.push(char::from_u32(regional).unwrap_or('\u{1F3F4}'));
         }
-        s
     } else {
-        "\u{1F3F4}".to_string()
+        out.push('\u{1F3F4}');
     }
 }
 

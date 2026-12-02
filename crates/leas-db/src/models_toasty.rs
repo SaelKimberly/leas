@@ -520,12 +520,25 @@ impl Endpoint {
     /// reads (the dial sites were `ping::dial_host` before it moved here).
     #[must_use]
     pub fn display_host(&self, addresses: &[std::net::IpAddr]) -> String {
+        let mut out = String::new();
+        self.write_display_host(addresses, &mut out);
+        out
+    }
+
+    /// [`Self::display_host`] into a resident buffer: display rows rebuild every
+    /// dirty tick, so the host text is written where it is kept (`clear()` keeps
+    /// the capacity) instead of allocated per row.
+    pub fn write_display_host(&self, addresses: &[std::net::IpAddr], out: &mut String) {
+        use std::fmt::Write as _;
+        out.clear();
         if self.is_dns() {
-            self.dns_name()
-        } else {
-            addresses
-                .first()
-                .map_or_else(String::new, ToString::to_string)
+            if !self.sub_domain.is_empty() {
+                out.push_str(&self.sub_domain);
+                out.push('.');
+            }
+            out.push_str(&self.domain);
+        } else if let Some(ip) = addresses.first() {
+            let _ = write!(out, "{ip}");
         }
     }
 
@@ -1051,19 +1064,30 @@ impl EndpointRow {
     /// `compute_rank`.
     #[must_use]
     pub fn representative_link_index(&self, dns_unresolved: bool) -> Option<usize> {
-        let weights = self.link_weights();
         let zero = crate::weight::ZERO_WEIGHT;
-        let links: Vec<crate::endpoint_rank::RankLink> = self
-            .links
-            .iter()
-            .map(|l| {
-                let weight = weights.get(&l.protocol_id).copied().unwrap_or(zero);
-                crate::endpoint_rank::RankLink::new(l, weight)
-            })
-            .collect();
-        // The live-first rule (spec `2026-10-20-stab-alive-design` D3), the
-        // same ONE statement the stored keys read.
-        crate::endpoint_rank::representative_index(&links, dns_unresolved).map(|(i, _)| i)
+        // Allocation-free: this runs once per row per rebuild (the display
+        // writers share one result), so neither the weight map nor a RankLink
+        // Vec may be materialized. The live-first rule is the same one
+        // `endpoint_rank::representative_index` states: min key among links
+        // whose newest ring sample succeeded and that carry no purge verdict,
+        // else the plain min key; ties keep the first link.
+        let mut live: Option<(usize, crate::endpoint_rank::LinkKey)> = None;
+        let mut any: Option<(usize, crate::endpoint_rank::LinkKey)> = None;
+        for (i, link) in self.links.iter().enumerate() {
+            let weight = self
+                .protocols
+                .get(&link.protocol_id)
+                .map_or(zero, crate::endpoint_rank::weight_of_protocol);
+            let rl = crate::endpoint_rank::RankLink::new(link, weight);
+            let key = rl.key(dns_unresolved);
+            if any.is_none_or(|(_, best)| key < best) {
+                any = Some((i, key));
+            }
+            if !rl.purged && rl.latest_ok == Some(true) && live.is_none_or(|(_, best)| key < best) {
+                live = Some((i, key));
+            }
+        }
+        live.or(any).map(|(i, _)| i)
     }
 }
 
@@ -1718,5 +1742,41 @@ mod tests {
     #[case::protocol_id(protocol_id_zero as fn())]
     fn newtype_rejects_zero(#[case] make_id: fn()) {
         make_id();
+    }
+    /// The display row keeps the host text in its resident cell: the writer must
+    /// produce exactly `display_host` (DNS name and IP literal) and keep the
+    /// buffer's capacity.
+    #[test]
+    fn write_display_host_matches_display_host_and_keeps_capacity() {
+        let mut endpoint = Endpoint {
+            id: EndpointId::new(7),
+            domain: "example.com".to_string(),
+            sub_domain: "sub".to_string(),
+            port: 443,
+            ports: Vec::new(),
+            last_source: None,
+            manual_protocol_override: None,
+            resolved_at: None,
+            created_at: 0,
+            links: Deferred::default(),
+            group_links: Deferred::default(),
+        };
+        let ips: Vec<std::net::IpAddr> = vec!["1.2.3.4".parse().unwrap()];
+        assert_eq!(endpoint.display_host(&ips), "sub.example.com");
+
+        let mut out = String::with_capacity(64);
+        let capacity_ptr = out.as_ptr();
+        endpoint.write_display_host(&ips, &mut out);
+        assert_eq!(out, "sub.example.com");
+        assert_eq!(out.as_ptr(), capacity_ptr, "capacity must be reused");
+
+        endpoint.domain.clear();
+        endpoint.sub_domain.clear();
+        endpoint.write_display_host(&ips, &mut out);
+        assert_eq!(out, "1.2.3.4");
+        assert_eq!(out, endpoint.display_host(&ips));
+
+        endpoint.write_display_host(&[], &mut out);
+        assert_eq!(out, "");
     }
 }
