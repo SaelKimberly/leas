@@ -180,9 +180,11 @@ Enter):
   allocations charged to the build symbol, and the resident buffer is kept (same
   `Rc` pointer, `test_str` capacity retained) — asserted by
   `reused_rows_equal_a_fresh_build` alongside panel/expand/collapse correctness.
-- End to end, `leas::ui::profiles::render` (the build inlines into it in the release
-  build) totals **2 160** allocations over 80 s, against the baseline's 470 371 in
-  `build_display_rows` over 120 s — the row build no longer appears as a churn source.
+- The one-time **initial** build costs 2 160 allocations (the row build inlines into
+  `leas::ui::profiles::render` in the release build, so that is where they appear); the
+  measured probe run never produced a dirty tick, so this is not an end-to-end A/B with
+  the 470 371 baseline. The rebuild half is measured separately, per rebuild (0), as
+  above.
 - `EndpointRow::representative_link_index` is now allocation-free (no weight `HashMap`,
   no `RankLink` `Vec`) and the build computes it **once per row**, passing the index to
   every cell writer; `models_toasty` disappears from the profile.
